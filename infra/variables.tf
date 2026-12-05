@@ -31,3 +31,8 @@ variable "ci_table_expiration_days" {
   type        = number
   default     = 1
 }
+
+variable "developer_email" {
+  description = "Google account that may impersonate the loader and dbt-runner service accounts for local runs."
+  type        = string
+}

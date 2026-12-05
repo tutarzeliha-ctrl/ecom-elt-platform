@@ -9,3 +9,7 @@ output "dbt_runner_email" {
 output "bq_location" {
   value = var.bq_location
 }
+
+output "loader_email" {
+  value = google_service_account.loader.email
+}

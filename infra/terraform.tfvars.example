@@ -2,3 +2,4 @@
 project_id         = "ecom-elt-platform"
 billing_account_id = "XXXXXX-XXXXXX-XXXXXX"
 budget_amount      = 5
+developer_email    = "you@example.com"

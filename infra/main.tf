@@ -84,6 +84,40 @@ resource "google_bigquery_dataset_iam_member" "dbt_writes" {
   member     = "serviceAccount:${google_service_account.dbt_runner.email}"
 }
 
+# ---------------------------------------------------------------- Loader identity (v0.2)
+# The only identity that writes raw. dbt reads raw but cannot change it.
+resource "google_service_account" "loader" {
+  account_id   = "raw-loader"
+  display_name = "raw loader (writes raw only)"
+
+  depends_on = [google_project_service.enabled]
+}
+
+resource "google_project_iam_member" "loader_job_user" {
+  project = var.project_id
+  role    = "roles/bigquery.jobUser"
+  member  = "serviceAccount:${google_service_account.loader.email}"
+}
+
+resource "google_bigquery_dataset_iam_member" "loader_writes_raw" {
+  dataset_id = google_bigquery_dataset.layer["raw"].dataset_id
+  role       = "roles/bigquery.dataEditor"
+  member     = "serviceAccount:${google_service_account.loader.email}"
+}
+
+# The developer runs the loader and dbt AS these service accounts (impersonation),
+# so local runs have exactly the permissions the pipeline has. Defined here instead
+# of granted by hand, so the access is visible and removed by terraform destroy.
+resource "google_service_account_iam_member" "developer_impersonates" {
+  for_each = {
+    dbt_runner = google_service_account.dbt_runner.name
+    loader     = google_service_account.loader.name
+  }
+  service_account_id = each.value
+  role               = "roles/iam.serviceAccountTokenCreator"
+  member             = "user:${var.developer_email}"
+}
+
 # ---------------------------------------------------------------- Budget alert
 resource "google_billing_budget" "monthly" {
   billing_account = var.billing_account_id

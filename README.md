@@ -29,20 +29,55 @@ The test table in `ci` expires with the dataset's 1-day default.
 
 Not verified yet: writes to `staging` and `marts` (same role as `ci`), the budget alert e-mails, and a full `terraform destroy` (planned for v0.4).
 
+## v0.2, in progress: load and partitioning
+
+**Load (6 Dec 2026).** `scripts/load_raw.ps1` copies four tables from `thelook_ecommerce` into `raw`, running as `raw-loader`, the only identity that can write `raw`. Every row gets a `_loaded_at` timestamp; thelook is regenerated daily, so counts differ between loads.
+
+| Table | Rows | Billed for the load |
+|---|---|---|
+| `raw.orders` | 125,112 | 10.0 MB |
+| `raw.order_items` | 181,579 | 13.0 MB |
+| `raw.users` | 100,000 | 19.0 MB |
+| `raw.products` | 29,120 | 10.0 MB |
+
+Two loads billed exactly 10.0 MB: BigQuery bills at least 10 MB per table read, so these were most likely smaller than the minimum.
+
+**Partitioning, measured** (`scripts/measure_partitioning.ps1`, dry runs as `dbt-runner`). The same query (items and revenue by status) on `order_items`:
+
+| Query | Bytes processed |
+|---|---|
+| Public table, one month (not partitioned) | 4,765,637 (4.5 MB) |
+| Raw copy, all months | 3,313,005 (3.2 MB) |
+| Raw copy, one month (partition pruning) | 81,872 (0.1 MB) |
+
+- One month on the partitioned copy scans **58× less** than the same query on the unpartitioned table.
+- The unfiltered query scans *less* than the filtered one on the public table: the filter makes BigQuery read the `created_at` column too. The difference, 1,452,632 bytes, is exactly 181,579 rows × 8 bytes per timestamp.
+- At this size every query is still billed at the 10 MB minimum, so the saving here is a proof of pruning, not a cost saving. It becomes money once tables grow past that floor.
+- Monthly, not daily, partitions: daily partitions would hold a few hundred rows each, and one job can create at most 4,000 partitions.
+
 ## Decisions
 
 - **BigQuery location `US`.** The source dataset is in `US`, and one query can only use datasets in one location.
 - **Least privilege per dataset.** dbt can read `raw` but not change it; write access is granted per dataset, not project-wide.
+- **Separate loader identity (v0.2).** `raw-loader` writes `raw` and nothing else; dbt reads `raw` and cannot change it.
+- **Local runs use the pipeline identities.** The developer impersonates `raw-loader` / `dbt-runner` (grant defined in Terraform), so a local run has exactly the pipeline's permissions.
 - **Local Terraform state in v0.1.** A GCS backend needs a bucket that exists before it can hold state; it comes in a later release.
 
 ## Run
 
 ```bash
 cd infra
-cp terraform.tfvars.example terraform.tfvars   # fill in billing_account_id
+cp terraform.tfvars.example terraform.tfvars   # fill in billing_account_id and developer_email
 terraform init
-terraform plan
-terraform apply
+terraform plan -out tfplan
+terraform apply tfplan
+```
+
+Then, from the repository root in PowerShell (wait a few minutes after the first apply for the impersonation grants to propagate):
+
+```powershell
+.\scripts\load_raw.ps1                # CREATE OR REPLACE: reloads raw from the public dataset
+.\scripts\measure_partitioning.ps1    # dry runs only, free
 ```
 
 ## Roadmap
