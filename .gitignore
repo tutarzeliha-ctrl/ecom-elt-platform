@@ -1,0 +1,16 @@
+# Terraform
+.terraform/
+tfplan
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+crash.log
+.terraform.lock.hcl.bak
+# Python / dbt (later releases)
+venv/
+.venv/
+__pycache__/
+target/
+logs/
+dbt_packages/

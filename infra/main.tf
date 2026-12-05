@@ -1,0 +1,107 @@
+data "google_project" "this" {
+  project_id = var.project_id
+}
+
+# ---------------------------------------------------------------- APIs
+locals {
+  services = [
+    "bigquery.googleapis.com",
+    "iam.googleapis.com",
+    "cloudresourcemanager.googleapis.com",
+    "billingbudgets.googleapis.com",
+    "serviceusage.googleapis.com",
+  ]
+}
+
+resource "google_project_service" "enabled" {
+  for_each           = toset(local.services)
+  project            = var.project_id
+  service            = each.value
+  disable_on_destroy = false
+}
+
+# ---------------------------------------------------------------- BigQuery datasets
+locals {
+  datasets = {
+    raw     = "Data copied from bigquery-public-data.thelook_ecommerce (written by the loader only)"
+    staging = "dbt staging models"
+    marts   = "dbt marts"
+  }
+}
+
+resource "google_bigquery_dataset" "layer" {
+  for_each    = local.datasets
+  dataset_id  = each.key
+  location    = var.bq_location
+  description = each.value
+  labels      = { platform = "ecom-elt", layer = each.key }
+
+  depends_on = [google_project_service.enabled]
+}
+
+# CI builds go here; tables expire on their own, so a forgotten CI run cannot keep costing storage.
+resource "google_bigquery_dataset" "ci" {
+  dataset_id                  = "ci"
+  location                    = var.bq_location
+  description                 = "Temporary tables from CI runs"
+  default_table_expiration_ms = var.ci_table_expiration_days * 24 * 60 * 60 * 1000
+  labels                      = { platform = "ecom-elt", layer = "ci" }
+
+  depends_on = [google_project_service.enabled]
+}
+
+# ---------------------------------------------------------------- Least-privilege identity for dbt
+resource "google_service_account" "dbt_runner" {
+  account_id   = "dbt-runner"
+  display_name = "dbt runner (reads raw, writes staging/marts/ci)"
+
+  depends_on = [google_project_service.enabled]
+}
+
+# Can run query jobs in this project ...
+resource "google_project_iam_member" "dbt_job_user" {
+  project = var.project_id
+  role    = "roles/bigquery.jobUser"
+  member  = "serviceAccount:${google_service_account.dbt_runner.email}"
+}
+
+# ... read raw, but not change it ...
+resource "google_bigquery_dataset_iam_member" "dbt_reads_raw" {
+  dataset_id = google_bigquery_dataset.layer["raw"].dataset_id
+  role       = "roles/bigquery.dataViewer"
+  member     = "serviceAccount:${google_service_account.dbt_runner.email}"
+}
+
+# ... and write only the datasets dbt owns.
+resource "google_bigquery_dataset_iam_member" "dbt_writes" {
+  for_each = {
+    staging = google_bigquery_dataset.layer["staging"].dataset_id
+    marts   = google_bigquery_dataset.layer["marts"].dataset_id
+    ci      = google_bigquery_dataset.ci.dataset_id
+  }
+  dataset_id = each.value
+  role       = "roles/bigquery.dataEditor"
+  member     = "serviceAccount:${google_service_account.dbt_runner.email}"
+}
+
+# ---------------------------------------------------------------- Budget alert
+resource "google_billing_budget" "monthly" {
+  billing_account = var.billing_account_id
+  display_name    = "ecom-elt-platform monthly"
+
+  budget_filter {
+    projects = ["projects/${data.google_project.this.number}"]
+  }
+
+  amount {
+    specified_amount {
+      units = tostring(var.budget_amount)
+    }
+  }
+
+  threshold_rules { threshold_percent = 0.5 }
+  threshold_rules { threshold_percent = 0.9 }
+  threshold_rules { threshold_percent = 1.0 }
+
+  depends_on = [google_project_service.enabled]
+}

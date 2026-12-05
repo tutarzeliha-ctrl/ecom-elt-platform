@@ -1,0 +1,33 @@
+variable "project_id" {
+  description = "GCP project that holds every resource of this platform."
+  type        = string
+}
+
+variable "region" {
+  description = "Default region for regional resources."
+  type        = string
+  default     = "us-central1"
+}
+
+variable "bq_location" {
+  description = "BigQuery location. Must match the source data: bigquery-public-data.thelook_ecommerce is in US, and a query can only read and write datasets in one location."
+  type        = string
+  default     = "US"
+}
+
+variable "billing_account_id" {
+  description = "Billing account the budget is attached to (format XXXXXX-XXXXXX-XXXXXX)."
+  type        = string
+}
+
+variable "budget_amount" {
+  description = "Monthly budget, in the billing account's currency. Alerts only: a budget does not stop spending."
+  type        = number
+  default     = 5
+}
+
+variable "ci_table_expiration_days" {
+  description = "Tables in the CI dataset are deleted automatically after this many days."
+  type        = number
+  default     = 1
+}
