@@ -81,11 +81,32 @@ The run itself reported success; only the reconciliation test showed the data wa
 
 **Pinned versions.** An unpinned `pip install dbt-bigquery` resolved a pre-release dbt-core 1.13, which left behind a `dbt-state` plugin that tried to open a browser login on every run. `requirements.txt` now pins dbt-core 1.12.8 and dbt-bigquery 1.12.5.
 
+## v0.3, done (6 Dec 2026): keyless CI on GitHub Actions
+
+Every push runs `.github/workflows/ci.yml`:
+
+- **terraform:** `fmt -check`, `init -backend=false`, `validate`. No cloud credentials needed.
+- **dbt:** authenticates to Google Cloud **without a key** (Workload Identity Federation), runs `dbt build --target ci`, then runs a least-privilege check.
+
+**Keyless auth.** The workflow presents GitHub's short-lived OIDC token, and Google exchanges it for a short-lived token for `dbt-runner`. No service account key exists anywhere, so there is nothing to store, leak or rotate. The provider only accepts tokens issued for this repository (`attribute_condition`), and the only identity it can act as is `dbt-runner`. Defined in Terraform: 2 APIs, the identity pool, the provider and the binding (5 resources added). The two GitHub values (`GCP_WIF_PROVIDER`, `GCP_DBT_SA`) are repository variables, not secrets: they are addresses, not credentials.
+
+**CI builds into its own dataset.** The `ci` target writes every model into `ci`, whose tables expire after 1 day. Runs share that dataset, so they run one at a time (`concurrency`).
+
+| Run | Result |
+|---|---|
+| ci #1 | green in 1m 15s; `dbt build` PASS=28, ERROR=0; `ci.fct_order_items` 181.6k rows, 11.0 MiB processed |
+| ci #2 | green; least-privilege step: BigQuery answered `Access Denied: Permission bigquery.tables.create denied on dataset ecom-elt-platform:raw` |
+
+**Least privilege, checked on every run.** After the build, CI tries to create a table in `raw` as `dbt-runner`. The step fails the run if the write succeeds, and also if the write fails for any reason other than a permission error, so a broken check cannot pass by accident. If a Terraform change ever widened `dbt-runner`'s access, CI would turn red.
+
+Not verified yet: runs triggered by pull requests (only pushes to `main` so far). Pull requests from forks get no OIDC token from GitHub, so they cannot authenticate at all; this is GitHub's documented behaviour, not tested here.
+
 ## Decisions
 
 - **BigQuery location `US`.** The source dataset is in `US`, and one query can only use datasets in one location.
 - **Least privilege per dataset.** dbt can read `raw` but not change it; write access is granted per dataset, not project-wide.
 - **Separate loader identity (v0.2).** `raw-loader` writes `raw` and nothing else; dbt reads `raw` and cannot change it.
+- **Keyless CI (v0.3).** GitHub Actions authenticates through Workload Identity Federation, restricted to this repository, as `dbt-runner`: no service account key exists.
 - **Local runs use the pipeline identities.** The developer impersonates `raw-loader` / `dbt-runner` (grant defined in Terraform), so a local run has exactly the pipeline's permissions.
 - **Local Terraform state in v0.1.** A GCS backend needs a bucket that exists before it can hold state; it comes in a later release.
 
@@ -118,5 +139,6 @@ dbt build --profiles-dir .
 ## Roadmap
 
 - v0.2 (done): load into partitioned `raw`, dbt staging → incremental mart, partition pruning and incremental scans measured, mutation-tested reconciliation
-- v0.3: GitHub Actions with slim CI and keyless auth (Workload Identity Federation)
+- v0.3 (done): GitHub Actions CI with keyless auth (Workload Identity Federation), dbt build in an isolated dataset, least-privilege check on every run
+- next: slim CI (build only changed models, defer to production artifacts)
 - v0.4: query cost limits, measured spend, tested `terraform destroy`
