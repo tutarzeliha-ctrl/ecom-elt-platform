@@ -99,7 +99,37 @@ Every push runs `.github/workflows/ci.yml`:
 
 **Least privilege, checked on every run.** After the build, CI tries to create a table in `raw` as `dbt-runner`. The step fails the run if the write succeeds, and also if the write fails for any reason other than a permission error, so a broken check cannot pass by accident. If a Terraform change ever widened `dbt-runner`'s access, CI would turn red.
 
-Not verified yet: runs triggered by pull requests (only pushes to `main` so far). Pull requests from forks get no OIDC token from GitHub, so they cannot authenticate at all; this is GitHub's documented behaviour, not tested here.
+Pull request runs are covered by v0.3.1 below. Pull requests from forks get no OIDC token from GitHub, so they cannot authenticate at all; this is GitHub's documented behaviour, not tested here.
+
+## v0.3.1, done (7 Dec 2026): production deploy and slim CI
+
+Two workflows now:
+
+| Workflow | Trigger | What it does |
+|---|---|---|
+| `deploy.yml` | push to `main` | terraform checks, `dbt build --target prod` into `staging` and `marts`, then uploads `manifest.json` to a Cloud Storage bucket. The upload only runs if every model and test passed, so slim CI never compares against a broken production state. |
+| `ci.yml` | pull request | downloads that manifest and runs `dbt build --select state:modified+ --defer --state prod-state` into `ci` |
+
+`state:modified+` builds only the models changed in the pull request and everything downstream of them. `--defer` resolves every other `ref()` to the production table, so a changed model is tested against production data. Without it, those refs would point at the `ci` dataset: either missing tables (the run fails) or leftover tables from an earlier CI run (the run passes on stale data).
+
+The bucket (`ecom-elt-platform-dbt-artifacts`, us-central1, versioned, public access blocked) and `dbt-runner`'s access to it are defined in Terraform; `dbt-runner` can read and write objects in this one bucket only.
+
+**Measured on pull request #1** (`trim(brand)` in `stg_products`):
+
+| | Nodes run | Models built in `ci` |
+|---|---|---|
+| Full build (before slim CI) | 28 (5 models, 23 tests) | all 5 |
+| Slim CI | **10** (2 models, 8 tests): PASS=10 | `stg_products`, `fct_order_items` |
+
+`stg_orders`, `stg_users` and `stg_order_items` were not built; they were read from production. The selection had been predicted offline against a production manifest before the pull request (with no change: 0 nodes; with this change: the same 10) and the run matched it. The production deploy after merging was green.
+
+At this size the saving is in nodes, not bytes: `fct_order_items` depends on the changed model, so it was rebuilt in full (181.6k rows, 11.0 MiB), and the dbt build took 11.3 s instead of 13.4 s. Slim CI pays off when the project grows and a change touches a small part of the DAG.
+
+Other decisions:
+- **`--full-refresh` in CI.** The `ci` dataset is disposable; selected incremental models are rebuilt from scratch instead of being appended to a leftover CI table.
+- **Schema changes in production are deliberate.** `fct_order_items` uses `on_schema_change='fail'`; after adding a column, production is rebuilt by starting `deploy` by hand with the `full_refresh` option.
+- **No manifest yet → full build.** If the bucket is empty, CI falls back to a full build with a warning instead of failing.
+- Changes go through pull requests: `ci.yml` no longer runs on pushes to `main`.
 
 ## Decisions
 
@@ -140,5 +170,5 @@ dbt build --profiles-dir .
 
 - v0.2 (done): load into partitioned `raw`, dbt staging → incremental mart, partition pruning and incremental scans measured, mutation-tested reconciliation
 - v0.3 (done): GitHub Actions CI with keyless auth (Workload Identity Federation), dbt build in an isolated dataset, least-privilege check on every run
-- next: slim CI (build only changed models, defer to production artifacts)
+- v0.3.1 (done): production deploy on push to `main`, slim CI on pull requests (`state:modified+ --defer`), measured 10 of 28 nodes
 - v0.4: query cost limits, measured spend, tested `terraform destroy`
