@@ -1,0 +1,14 @@
+name: ecom_elt
+version: "0.2.0"
+config-version: 2
+profile: ecom_elt
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+
+models:
+  ecom_elt:
+    staging:
+      +schema: staging
+      +materialized: view   # no storage; BigQuery still prunes raw partitions through the view

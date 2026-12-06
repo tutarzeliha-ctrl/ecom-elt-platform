@@ -1,0 +1,12 @@
+version: 2
+
+sources:
+  - name: raw
+    description: Copy of bigquery-public-data.thelook_ecommerce, loaded by scripts/load_raw.ps1 (raw-loader).
+    database: ecom-elt-platform
+    schema: raw
+    tables:
+      - name: orders
+      - name: order_items
+      - name: users
+      - name: products

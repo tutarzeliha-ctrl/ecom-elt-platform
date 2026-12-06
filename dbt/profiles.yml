@@ -1,0 +1,15 @@
+# dbt runs AS dbt-runner (impersonation through your application-default login),
+# so a local run has exactly the pipeline's permissions: read raw, write staging/marts/ci.
+ecom_elt:
+  target: dev
+  outputs:
+    dev:
+      type: bigquery
+      method: oauth
+      project: ecom-elt-platform
+      dataset: staging
+      location: US
+      threads: 4
+      impersonate_service_account: dbt-runner@ecom-elt-platform.iam.gserviceaccount.com
+      maximum_bytes_billed: 1000000000   # 1 GB per query: BigQuery fails the query instead of billing more
+      job_execution_timeout_seconds: 300
