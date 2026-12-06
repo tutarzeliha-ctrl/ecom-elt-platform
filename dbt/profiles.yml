@@ -13,3 +13,15 @@ ecom_elt:
       impersonate_service_account: dbt-runner@ecom-elt-platform.iam.gserviceaccount.com
       maximum_bytes_billed: 1000000000   # 1 GB per query: BigQuery fails the query instead of billing more
       job_execution_timeout_seconds: 300
+    # CI (GitHub Actions): no impersonation here. The workflow authenticates keyless
+    # (Workload Identity Federation) directly as dbt-runner; everything is built into
+    # the ci dataset, whose tables expire after 1 day.
+    ci:
+      type: bigquery
+      method: oauth
+      project: ecom-elt-platform
+      dataset: ci
+      location: US
+      threads: 4
+      maximum_bytes_billed: 1000000000
+      job_execution_timeout_seconds: 300

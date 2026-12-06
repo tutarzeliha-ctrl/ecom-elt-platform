@@ -36,3 +36,9 @@ variable "developer_email" {
   description = "Google account that may impersonate the loader and dbt-runner service accounts for local runs."
   type        = string
 }
+
+variable "github_repository" {
+  description = "owner/name of the only GitHub repository whose workflows may authenticate (keyless) as dbt-runner."
+  type        = string
+  default     = "tutarzeliha-ctrl/ecom-elt-platform"
+}

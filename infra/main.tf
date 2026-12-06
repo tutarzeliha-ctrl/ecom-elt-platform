@@ -10,6 +10,8 @@ locals {
     "cloudresourcemanager.googleapis.com",
     "billingbudgets.googleapis.com",
     "serviceusage.googleapis.com",
+    "iamcredentials.googleapis.com", # v0.3: short-lived tokens for GitHub Actions
+    "sts.googleapis.com",            # v0.3: exchanges GitHub's OIDC token for a Google token
   ]
 }
 
@@ -116,6 +118,41 @@ resource "google_service_account_iam_member" "developer_impersonates" {
   service_account_id = each.value
   role               = "roles/iam.serviceAccountTokenCreator"
   member             = "user:${var.developer_email}"
+}
+
+# ---------------------------------------------------------------- Keyless CI auth (v0.3)
+# GitHub Actions gets a short-lived Google token by presenting GitHub's OIDC token.
+# No service account key exists anywhere, so there is nothing to leak or rotate.
+resource "google_iam_workload_identity_pool" "github" {
+  workload_identity_pool_id = "github"
+  display_name              = "GitHub Actions"
+
+  depends_on = [google_project_service.enabled]
+}
+
+resource "google_iam_workload_identity_pool_provider" "github" {
+  workload_identity_pool_id          = google_iam_workload_identity_pool.github.workload_identity_pool_id
+  workload_identity_pool_provider_id = "github-oidc"
+  display_name                       = "GitHub OIDC"
+
+  attribute_mapping = {
+    "google.subject"       = "assertion.sub"
+    "attribute.repository" = "assertion.repository"
+  }
+  # Only tokens issued for this repository are accepted; any other GitHub repo is rejected.
+  attribute_condition = "assertion.repository == \"${var.github_repository}\""
+
+  oidc {
+    issuer_uri = "https://token.actions.githubusercontent.com"
+  }
+}
+
+# Workflows of this repository may act as dbt-runner, and only as dbt-runner:
+# CI gets the same permissions as a local dbt run (read raw, write staging/marts/ci).
+resource "google_service_account_iam_member" "github_runs_dbt" {
+  service_account_id = google_service_account.dbt_runner.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository/${var.github_repository}"
 }
 
 # ---------------------------------------------------------------- Budget alert
