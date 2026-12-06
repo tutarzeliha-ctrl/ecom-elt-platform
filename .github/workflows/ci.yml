@@ -51,3 +51,25 @@ jobs:
       - name: dbt build
         working-directory: dbt
         run: dbt build --target ci --profiles-dir .
+
+      # Negative test, on every run: the CI identity (dbt-runner) must NOT be able to
+      # write raw. If a Terraform change ever widens its access, this step turns CI red.
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Least privilege - dbt-runner must not write raw
+        run: |
+          set +e
+          out=$(bq --project_id=ecom-elt-platform --location=US query --use_legacy_sql=false \
+            'CREATE TABLE `ecom-elt-platform.raw.ci_write_probe` AS SELECT 1 AS x' 2>&1)
+          code=$?
+          echo "$out"
+          if [ $code -eq 0 ]; then
+            echo "::error::dbt-runner was able to write to raw"
+            exit 1
+          fi
+          if echo "$out" | grep -qiE "access denied|permission"; then
+            echo "Write to raw denied, as expected."
+          else
+            echo "::error::The write failed, but not with a permission error. Check the output above."
+            exit 1
+          fi
