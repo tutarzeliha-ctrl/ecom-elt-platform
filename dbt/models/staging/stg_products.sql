@@ -1,7 +1,7 @@
 select
     id               as product_id,
     name             as product_name,
-    brand,
+    trim(brand)      as brand,
     category,
     department,
     cost,
