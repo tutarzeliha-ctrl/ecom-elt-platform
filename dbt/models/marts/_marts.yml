@@ -1,0 +1,13 @@
+version: 2
+
+models:
+  - name: fct_order_items
+    description: One row per order item with product cost and gross margin. Incremental (insert_overwrite, monthly partitions).
+    columns:
+      - name: order_item_id
+        data_tests: [unique, not_null]
+      - name: created_at
+        data_tests: [not_null]
+      - name: product_cost
+        description: Null would mean the item's product is missing from products.
+        data_tests: [not_null]

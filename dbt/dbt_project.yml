@@ -12,3 +12,6 @@ models:
     staging:
       +schema: staging
       +materialized: view   # no storage; BigQuery still prunes raw partitions through the view
+    marts:
+      +schema: marts
+      +materialized: table
