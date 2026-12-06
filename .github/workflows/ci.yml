@@ -1,19 +1,22 @@
 name: ci
 
+# Pull requests: slim CI. Builds only the models changed in the PR (and everything
+# downstream of them) into the ci dataset; unchanged upstream models are read from
+# production (--defer), using the manifest of the last production run.
 on:
   pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
-  id-token: write   # lets the job request GitHub's OIDC token for keyless Google auth
+  id-token: write   # GitHub OIDC token for keyless Google auth
 
-# All runs share one BigQuery dataset (ci), so they run one at a time.
 concurrency:
-  group: dbt-ci
+  group: dbt-ci     # all CI runs share the ci dataset
   cancel-in-progress: false
+
+env:
+  ARTIFACTS_BUCKET: ecom-elt-platform-dbt-artifacts
 
 jobs:
   terraform:
@@ -30,8 +33,11 @@ jobs:
       - run: terraform validate
 
   dbt:
-    name: dbt build (BigQuery, ci dataset)
+    name: slim CI (changed models only, ci dataset)
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dbt
     steps:
       - uses: actions/checkout@v6
 
@@ -41,21 +47,38 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_DBT_SA }}
 
+      - uses: google-github-actions/setup-gcloud@v3
+
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
 
-      - run: pip install -r requirements.txt
+      - run: pip install -r ../requirements.txt
 
-      - name: dbt build
-        working-directory: dbt
-        run: dbt build --target ci --profiles-dir .
+      - name: Download the production manifest
+        id: state
+        run: |
+          mkdir -p prod-state
+          if gcloud storage cp "gs://${ARTIFACTS_BUCKET}/manifest.json" prod-state/manifest.json; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No production manifest yet - running a full build instead of slim CI."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
 
-      # Negative test, on every run: the CI identity (dbt-runner) must NOT be able to
-      # write raw. If a Terraform change ever widens its access, this step turns CI red.
-      - uses: google-github-actions/setup-gcloud@v3
+      # --full-refresh: the ci dataset is disposable, so selected incremental models are
+      # rebuilt from scratch instead of being appended to a leftover CI table.
+      - name: dbt build (slim)
+        run: |
+          if [ "${{ steps.state.outputs.found }}" = "true" ]; then
+            dbt build --target ci --profiles-dir . --select state:modified+ --defer --state prod-state --full-refresh
+          else
+            dbt build --target ci --profiles-dir . --full-refresh
+          fi
 
+      # The CI identity must NOT be able to write raw. Fails if the write succeeds,
+      # and also if it fails for any reason other than a permission error.
       - name: Least privilege - dbt-runner must not write raw
         run: |
           set +e

@@ -25,3 +25,14 @@ ecom_elt:
       threads: 4
       maximum_bytes_billed: 1000000000
       job_execution_timeout_seconds: 300
+    # Production (GitHub Actions, push to main): builds into staging and marts,
+    # authenticated keyless as dbt-runner like the ci target.
+    prod:
+      type: bigquery
+      method: oauth
+      project: ecom-elt-platform
+      dataset: staging
+      location: US
+      threads: 4
+      maximum_bytes_billed: 1000000000
+      job_execution_timeout_seconds: 300

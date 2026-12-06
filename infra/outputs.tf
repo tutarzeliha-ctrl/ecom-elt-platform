@@ -18,3 +18,7 @@ output "workload_identity_provider" {
   description = "Value for the GCP_WIF_PROVIDER repository variable in GitHub."
   value       = google_iam_workload_identity_pool_provider.github.name
 }
+
+output "dbt_artifacts_bucket" {
+  value = google_storage_bucket.dbt_artifacts.name
+}

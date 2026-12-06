@@ -1,0 +1,89 @@
+name: deploy
+
+# Push to main: build production (staging + marts) and publish its manifest.json,
+# which pull-request runs use as the baseline for slim CI.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      full_refresh:
+        description: "Rebuild incremental models from scratch (needed after a schema change: fct_order_items uses on_schema_change=fail)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: dbt-prod   # never two production builds at once
+  cancel-in-progress: false
+
+env:
+  ARTIFACTS_BUCKET: ecom-elt-platform-dbt-artifacts
+
+jobs:
+  terraform:
+    name: terraform fmt + validate
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - uses: actions/checkout@v6
+      - uses: hashicorp/setup-terraform@v4
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false
+      - run: terraform validate
+
+  dbt:
+    name: dbt build (production) + publish manifest
+    needs: terraform
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dbt
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Authenticate to Google Cloud (keyless, as dbt-runner)
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DBT_SA }}
+
+      - uses: google-github-actions/setup-gcloud@v3
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r ../requirements.txt
+
+      - name: dbt build (production)
+        run: dbt build --target prod --profiles-dir . ${{ inputs.full_refresh && '--full-refresh' || '' }}
+
+      # Only reached if the build and all tests passed: slim CI never compares
+      # against a broken production state.
+      - name: Publish manifest.json
+        run: gcloud storage cp target/manifest.json "gs://${ARTIFACTS_BUCKET}/manifest.json"
+
+      - name: Least privilege - dbt-runner must not write raw
+        run: |
+          set +e
+          out=$(bq --project_id=ecom-elt-platform --location=US query --use_legacy_sql=false \
+            'CREATE TABLE `ecom-elt-platform.raw.ci_write_probe` AS SELECT 1 AS x' 2>&1)
+          code=$?
+          echo "$out"
+          if [ $code -eq 0 ]; then
+            echo "::error::dbt-runner was able to write to raw"
+            exit 1
+          fi
+          if echo "$out" | grep -qiE "access denied|permission"; then
+            echo "Write to raw denied, as expected."
+          else
+            echo "::error::The write failed, but not with a permission error. Check the output above."
+            exit 1
+          fi

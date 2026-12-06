@@ -12,6 +12,7 @@ locals {
     "serviceusage.googleapis.com",
     "iamcredentials.googleapis.com", # v0.3: short-lived tokens for GitHub Actions
     "sts.googleapis.com",            # v0.3: exchanges GitHub's OIDC token for a Google token
+    "storage.googleapis.com",        # v0.3.1: bucket for production dbt artifacts (slim CI)
   ]
 }
 
@@ -153,6 +154,39 @@ resource "google_service_account_iam_member" "github_runs_dbt" {
   service_account_id = google_service_account.dbt_runner.name
   role               = "roles/iam.workloadIdentityUser"
   member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository/${var.github_repository}"
+}
+
+# ---------------------------------------------------------------- dbt artifacts (slim CI, v0.3.1)
+# Production runs upload manifest.json here; pull-request runs download it to build only
+# what changed (state:modified+) and read everything else from production (--defer).
+resource "google_storage_bucket" "dbt_artifacts" {
+  name                        = "${var.project_id}-dbt-artifacts"
+  location                    = "US-CENTRAL1" # a region in Cloud Storage's free tier
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+  force_destroy               = true # holds only regenerable build artifacts
+
+  versioning {
+    enabled = true
+  }
+
+  lifecycle_rule {
+    condition {
+      num_newer_versions = 5
+    }
+    action {
+      type = "Delete"
+    }
+  }
+
+  depends_on = [google_project_service.enabled]
+}
+
+# dbt-runner may read and write objects in this bucket only (not other buckets, not bucket settings).
+resource "google_storage_bucket_iam_member" "dbt_artifacts_rw" {
+  bucket = google_storage_bucket.dbt_artifacts.name
+  role   = "roles/storage.objectAdmin"
+  member = "serviceAccount:${google_service_account.dbt_runner.email}"
 }
 
 # ---------------------------------------------------------------- Budget alert
