@@ -29,7 +29,7 @@ The test table in `ci` expires with the dataset's 1-day default.
 
 Not verified yet: writes to `staging` and `marts` (same role as `ci`), the budget alert e-mails, and a full `terraform destroy` (planned for v0.4).
 
-## v0.2, in progress: load and partitioning
+## v0.2, done (6 Dec 2026): load, partitioning, dbt on BigQuery
 
 **Load (6 Dec 2026).** `scripts/load_raw.ps1` copies four tables from `thelook_ecommerce` into `raw`, running as `raw-loader`, the only identity that can write `raw`. Every row gets a `_loaded_at` timestamp; thelook is regenerated daily, so counts differ between loads.
 
@@ -54,6 +54,32 @@ Two loads billed exactly 10.0 MB: BigQuery bills at least 10 MB per table read, 
 - The unfiltered query scans *less* than the filtered one on the public table: the filter makes BigQuery read the `created_at` column too. The difference, 1,452,632 bytes, is exactly 181,579 rows × 8 bytes per timestamp.
 - At this size every query is still billed at the 10 MB minimum, so the saving here is a proof of pruning, not a cost saving. It becomes money once tables grow past that floor.
 - Monthly, not daily, partitions: daily partitions would hold a few hundred rows each, and one job can create at most 4,000 partitions.
+
+**dbt on BigQuery** (`dbt/`, run as `dbt-runner` through impersonation; 1 GB `maximum_bytes_billed` per query).
+
+- Staging: 4 views over `raw`. Names, e-mail and street address stay in `raw`.
+- Mart: `fct_order_items`, one row per order item with product cost and gross margin. Incremental with `insert_overwrite` on monthly partitions: each run replaces the latest month plus one month of lookback, so a re-run gives the same table.
+- Tests: 23, including two reconciliations: `orders.num_of_item` equals the rows in `order_items` for every order, and the mart holds exactly the rows and revenue of staging.
+- `dbt build`: PASS=28, ERROR=0 (5 models, 23 tests).
+
+| `fct_order_items` run | Result |
+|---|---|
+| First run (full build) | 181.6k rows, 11.0 MiB processed |
+| Second run (incremental, two monthly partitions) | 2.9 MiB processed |
+
+The incremental figure includes reading the full `products` table on every run, and at this size every query is still billed at the 10 MB minimum.
+
+**Mutation test: does the reconciliation test catch a real bug?** The incremental filter is cut to the first day of a month because `insert_overwrite` replaces a partition with exactly the rows selected; a filter starting mid-month would delete the first days of that month. To check the test, that truncation was removed on purpose:
+
+| Step | Result |
+|---|---|
+| Broken model, incremental run | succeeded (`OK`, 2.7 MiB processed) |
+| Reconciliation test | **FAIL** (1 result row: mart and staging differ) |
+| Restored model, `--full-refresh`, tests | PASS (5 of 5) |
+
+The run itself reported success; only the reconciliation test showed the data was wrong. The number of lost rows was not recorded.
+
+**Pinned versions.** An unpinned `pip install dbt-bigquery` resolved a pre-release dbt-core 1.13, which left behind a `dbt-state` plugin that tried to open a browser login on every run. `requirements.txt` now pins dbt-core 1.12.8 and dbt-bigquery 1.12.5.
 
 ## Decisions
 
@@ -80,8 +106,17 @@ Then, from the repository root in PowerShell (wait a few minutes after the first
 .\scripts\measure_partitioning.ps1    # dry runs only, free
 ```
 
+dbt (from the repository root):
+
+```powershell
+python -m venv .venv; .\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+cd dbt
+dbt build --profiles-dir .
+```
+
 ## Roadmap
 
-- v0.2: load `thelook_ecommerce` into `raw`, dbt staging → marts, incremental models, bytes scanned measured before/after partitioning
+- v0.2 (done): load into partitioned `raw`, dbt staging → incremental mart, partition pruning and incremental scans measured, mutation-tested reconciliation
 - v0.3: GitHub Actions with slim CI and keyless auth (Workload Identity Federation)
 - v0.4: query cost limits, measured spend, tested `terraform destroy`
