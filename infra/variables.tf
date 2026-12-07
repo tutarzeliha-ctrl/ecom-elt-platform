@@ -48,3 +48,9 @@ variable "daily_query_quota_gib" {
   type        = number
   default     = 10
 }
+
+variable "wif_pool_id" {
+  description = "Workload Identity Pool ID. A deleted pool's ID stays reserved for 30 days, so change this when rebuilding after terraform destroy."
+  type        = string
+  default     = "github"
+}
