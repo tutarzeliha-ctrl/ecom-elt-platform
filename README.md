@@ -131,11 +131,41 @@ Other decisions:
 - **No manifest yet → full build.** If the bucket is empty, CI falls back to a full build with a warning instead of failing.
 - Changes go through pull requests: `ci.yml` no longer runs on pushes to `main`.
 
+## v0.4 (part 1), done (7 Dec 2026): measured spend and a daily query cap
+
+**What the project has actually been billed for.** `scripts/measure_spend.ps1` reads BigQuery's own job log (`INFORMATION_SCHEMA.JOBS_BY_PROJECT`, last 30 days), grouped by identity:
+
+| Identity | Jobs | Failed | Processed | Billed |
+|---|---|---|---|---|
+| `dbt-runner` | 328 | 8 | 338.4 MiB | 2,870.0 MiB |
+| `raw-loader` | 8 | 0 | 42.4 MiB | 52.0 MiB |
+| **Total** | | | | **2,922.0 MiB** = 0.28% of the 1 TiB monthly free tier (USD 0.0174 at list price) |
+
+- Billed is 8.5× processed: BigQuery bills at least 10 MB per query, and most of dbt-runner's jobs are small tests. At this size the cost is driven by the number of queries, not their size, which is where slim CI's 10-of-28 helps.
+- raw-loader's 52.0 MiB matches the four load jobs in v0.2 (10 + 13 + 19 + 10).
+- dbt-runner's 8 failed jobs are the least-privilege checks: CI tries to write `raw` once per run and must be denied.
+
+**Daily query cap.** `maximum_bytes_billed` stops one large query; a budget only sends e-mails. Neither stops a loop of many small queries. Terraform now sets BigQuery's project-level `QueryUsagePerDay` quota to **10 GiB per day** (`google-beta` provider, `daily_query_quota_gib`). 10 GiB × 31 days stays below the 1 TiB free tier, so the free tier cannot be exceeded by queries.
+
+Verified:
+- Cloud Console shows the quota as **10,240 MiB (10 GiB)**: the API value is in MiB.
+- Cap tested by lowering it to 0 for a few minutes, then restoring it with `terraform apply`:
+
+| Query, with the cap at 0 | Result |
+|---|---|
+| `SELECT SUM(sale_price) FROM raw.order_items` (reads data) | **refused**: `Custom quota exceeded: Your usage exceeded the custom quota for QueryUsagePerDay` |
+| `SELECT COUNT(*) FROM raw.orders` (answered from table metadata, 0 bytes) | ran: 0 bytes processed, 0 billed |
+
+The cap counts bytes, so it stops every query that reads data; metadata-only queries cost nothing and still run.
+
+Also fixed: `scripts/bq.ps1` showed an empty error message on Windows PowerShell 5.1; it now reads the response body. The quota error above was read with `bq query`, because the script's message was empty at the time.
+
 ## Decisions
 
 - **BigQuery location `US`.** The source dataset is in `US`, and one query can only use datasets in one location.
 - **Least privilege per dataset.** dbt can read `raw` but not change it; write access is granted per dataset, not project-wide.
 - **Separate loader identity (v0.2).** `raw-loader` writes `raw` and nothing else; dbt reads `raw` and cannot change it.
+- **Cost brake that stops, not warns (v0.4).** Project-wide daily query quota in Terraform, on top of per-query `maximum_bytes_billed` and the budget alert.
 - **Keyless CI (v0.3).** GitHub Actions authenticates through Workload Identity Federation, restricted to this repository, as `dbt-runner`: no service account key exists.
 - **Local runs use the pipeline identities.** The developer impersonates `raw-loader` / `dbt-runner` (grant defined in Terraform), so a local run has exactly the pipeline's permissions.
 - **Local Terraform state in v0.1.** A GCS backend needs a bucket that exists before it can hold state; it comes in a later release.
@@ -171,4 +201,5 @@ dbt build --profiles-dir .
 - v0.2 (done): load into partitioned `raw`, dbt staging → incremental mart, partition pruning and incremental scans measured, mutation-tested reconciliation
 - v0.3 (done): GitHub Actions CI with keyless auth (Workload Identity Federation), dbt build in an isolated dataset, least-privilege check on every run
 - v0.3.1 (done): production deploy on push to `main`, slim CI on pull requests (`state:modified+ --defer`), measured 10 of 28 nodes
-- v0.4: query cost limits, measured spend, tested `terraform destroy`
+- v0.4 (part 1, done): measured spend, 10 GiB daily query cap (tested)
+- v0.4 (part 2): tested `terraform destroy` and rebuild

@@ -35,8 +35,17 @@ function Invoke-BqQuery {
 
     try {
         $r = Invoke-RestMethod -Method Post -Uri "$base/queries" -Headers $headers -ContentType "application/json" -Body $body
-    } catch {
-        throw "BigQuery error: $($_.ErrorDetails.Message)"
+        } catch {
+        # Windows PowerShell 5.1 often leaves ErrorDetails empty: read the response body instead.
+        $msg = $_.ErrorDetails.Message
+        if (-not $msg -and $_.Exception.Response) {
+            try {
+                $reader = New-Object System.IO.StreamReader($_.Exception.Response.GetResponseStream())
+                $msg = $reader.ReadToEnd()
+            } catch { }
+        }
+        if (-not $msg) { $msg = $_.Exception.Message }
+        throw "BigQuery error: $msg"
     }
     if ($DryRun) {
         return [pscustomobject]@{ BytesProcessed = [long]$r.totalBytesProcessed }

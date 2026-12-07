@@ -189,6 +189,22 @@ resource "google_storage_bucket_iam_member" "dbt_artifacts_rw" {
   member = "serviceAccount:${google_service_account.dbt_runner.email}"
 }
 
+# ---------------------------------------------------------------- Daily query cap (v0.4)
+# A budget only sends e-mails, and maximum_bytes_billed only caps a single query.
+# This caps the whole project per day: once reached, BigQuery refuses further queries
+# until the next day (usageQuotaExceeded). Value in MiB per day.
+resource "google_service_usage_consumer_quota_override" "bq_query_per_day" {
+  provider       = google-beta
+  project        = var.project_id
+  service        = "bigquery.googleapis.com"
+  metric         = urlencode("bigquery.googleapis.com/quota/query/usage")
+  limit          = urlencode("/d/project")
+  override_value = tostring(var.daily_query_quota_gib * 1024)
+  force          = true # lowering the default (200 TiB) by more than 10% needs force
+
+  depends_on = [google_project_service.enabled]
+}
+
 # ---------------------------------------------------------------- Budget alert
 resource "google_billing_budget" "monthly" {
   billing_account = var.billing_account_id
@@ -209,4 +225,5 @@ resource "google_billing_budget" "monthly" {
   threshold_rules { threshold_percent = 1.0 }
 
   depends_on = [google_project_service.enabled]
+
 }
