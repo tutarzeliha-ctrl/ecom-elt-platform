@@ -27,7 +27,7 @@ The test table in `ci` expires with the dataset's 1-day default.
 
 - The first attempt returned **401** for both datasets. Cause: the token request ran before the temporary `serviceAccountTokenCreator` grant had propagated, so the calls were sent without a token. 401 means "not authenticated", not "not allowed", so that run said nothing about the dataset permissions. The script now stops when it gets no token. The grant was removed again after the test.
 
-Not verified yet: writes to `staging` and `marts` (same role as `ci`), the budget alert e-mails, and a full `terraform destroy` (planned for v0.4).
+Not verified yet: the budget alert e-mails. Writes to `staging` and `marts` are exercised by every production deploy (v0.3.1); a full `terraform destroy` and rebuild was tested in v0.4.
 
 ## v0.2, done (6 Dec 2026): load, partitioning, dbt on BigQuery
 
@@ -160,11 +160,48 @@ The cap counts bytes, so it stops every query that reads data; metadata-only que
 
 Also fixed: `scripts/bq.ps1` showed an empty error message on Windows PowerShell 5.1; it now reads the response body. The quota error above was read with `bq query`, because the script's message was empty at the time.
 
+Pull request #3 changed only Terraform, scripts and docs: slim CI selected **0 nodes** (`state:modified+` matched nothing) and ran no BigQuery models.
+
+## v0.4 (part 2), done (8 Dec 2026): destroy everything, rebuild from code
+
+The question: can the whole platform be deleted and brought back from this repository alone, without editing code?
+
+**Prepared first (PR #4, plan: 0 to add, 4 to change, 0 to destroy):**
+- `delete_contents_on_destroy = true` on all four datasets. BigQuery refuses to delete a dataset that still holds tables, so without it `terraform destroy` would have stopped halfway. Every table here is rebuilt from code.
+- The Workload Identity Pool ID became a variable (`wif_pool_id`). A deleted pool keeps its ID reserved for 30 days, so the rebuild uses a new one.
+
+**Run:**
+
+| Step | Result | Time |
+|---|---|---|
+| `terraform plan` before | No changes | |
+| `terraform destroy` | 30 destroyed, no errors | 2 min 24 s, including reading the plan and typing `yes` |
+| `terraform apply` of a saved plan, `wif_pool_id = "github-v2"` | 30 to add (plan), applied | 44.7 s |
+| GitHub variable `GCP_WIF_PROVIDER` updated to the `github-v2` provider | one manual step | |
+| `scripts/load_raw.ps1` as `raw-loader` | 4 tables loaded | 52.6 s |
+| `deploy` started by hand | green: authenticated keyless through the new pool, `dbt build` PASS=28, manifest published, least-privilege check passed | job 59 s |
+
+`fct_order_items` was rebuilt in production with 181.0k rows and 11.0 MiB processed.
+
+Kept on purpose: the GCP project and billing link, the enabled APIs (`disable_on_destroy = false`, so destroy only stops tracking them), the repository and its variables.
+
+**The infrastructure is reproducible; the data is not, and should not be expected to be.** thelook is regenerated daily, and the reload after the rebuild did not match the load of 6 Dec:
+
+| Table | 6 Dec | 8 Dec (after rebuild) |
+|---|---|---|
+| `raw.orders` | 125,112 | 125,277 |
+| `raw.order_items` | 181,579 | 181,018 |
+| `raw.users` | 100,000 | 100,000 |
+| `raw.products` | 29,120 | 29,120 |
+
+`order_items` went *down*: the source rewrites past rows, not only appends. So the check after a rebuild is not "same row counts as before" but "the copy matches today's source", which is what the reconciliation tests in `dbt build` verify (both passed).
+
 ## Decisions
 
 - **BigQuery location `US`.** The source dataset is in `US`, and one query can only use datasets in one location.
 - **Least privilege per dataset.** dbt can read `raw` but not change it; write access is granted per dataset, not project-wide.
 - **Separate loader identity (v0.2).** `raw-loader` writes `raw` and nothing else; dbt reads `raw` and cannot change it.
+- **Everything rebuildable (v0.4).** Datasets are deleted with their contents on destroy, because every table can be recreated from code; the identity pool ID is a variable because deleted pool IDs stay reserved for 30 days.
 - **Cost brake that stops, not warns (v0.4).** Project-wide daily query quota in Terraform, on top of per-query `maximum_bytes_billed` and the budget alert.
 - **Keyless CI (v0.3).** GitHub Actions authenticates through Workload Identity Federation, restricted to this repository, as `dbt-runner`: no service account key exists.
 - **Local runs use the pipeline identities.** The developer impersonates `raw-loader` / `dbt-runner` (grant defined in Terraform), so a local run has exactly the pipeline's permissions.
@@ -187,6 +224,8 @@ Then, from the repository root in PowerShell (wait a few minutes after the first
 .\scripts\measure_partitioning.ps1    # dry runs only, free
 ```
 
+Rebuilding after `terraform destroy`: set a new `wif_pool_id` in `terraform.tfvars` (a deleted pool ID stays reserved for 30 days), apply, update the `GCP_WIF_PROVIDER` repository variable from the `workload_identity_provider` output, run `load_raw.ps1`, then start the `deploy` workflow by hand.
+
 dbt (from the repository root):
 
 ```powershell
@@ -202,4 +241,4 @@ dbt build --profiles-dir .
 - v0.3 (done): GitHub Actions CI with keyless auth (Workload Identity Federation), dbt build in an isolated dataset, least-privilege check on every run
 - v0.3.1 (done): production deploy on push to `main`, slim CI on pull requests (`state:modified+ --defer`), measured 10 of 28 nodes
 - v0.4 (part 1, done): measured spend, 10 GiB daily query cap (tested)
-- v0.4 (part 2): tested `terraform destroy` and rebuild
+- v0.4 (part 2, done): `terraform destroy` (30 resources) and rebuild from code, measured, with production restored through CI
