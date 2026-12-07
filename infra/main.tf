@@ -39,6 +39,10 @@ resource "google_bigquery_dataset" "layer" {
   description = each.value
   labels      = { platform = "ecom-elt", layer = each.key }
 
+  # v0.4: lets terraform destroy remove datasets that still hold tables. Every table here
+  # is rebuilt from code (load_raw.ps1, dbt), so nothing is lost that cannot be recreated.
+  delete_contents_on_destroy = true
+
   depends_on = [google_project_service.enabled]
 }
 
@@ -49,6 +53,7 @@ resource "google_bigquery_dataset" "ci" {
   description                 = "Temporary tables from CI runs"
   default_table_expiration_ms = var.ci_table_expiration_days * 24 * 60 * 60 * 1000
   labels                      = { platform = "ecom-elt", layer = "ci" }
+  delete_contents_on_destroy  = true
 
   depends_on = [google_project_service.enabled]
 }
@@ -124,8 +129,10 @@ resource "google_service_account_iam_member" "developer_impersonates" {
 # ---------------------------------------------------------------- Keyless CI auth (v0.3)
 # GitHub Actions gets a short-lived Google token by presenting GitHub's OIDC token.
 # No service account key exists anywhere, so there is nothing to leak or rotate.
+# The pool ID is a variable: a deleted pool keeps its ID reserved for 30 days, so a
+# rebuild after terraform destroy needs a new ID (and the GitHub variable updated).
 resource "google_iam_workload_identity_pool" "github" {
-  workload_identity_pool_id = "github"
+  workload_identity_pool_id = var.wif_pool_id
   display_name              = "GitHub Actions"
 
   depends_on = [google_project_service.enabled]
@@ -225,5 +232,4 @@ resource "google_billing_budget" "monthly" {
   threshold_rules { threshold_percent = 1.0 }
 
   depends_on = [google_project_service.enabled]
-
 }
