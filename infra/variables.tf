@@ -42,3 +42,9 @@ variable "github_repository" {
   type        = string
   default     = "tutarzeliha-ctrl/ecom-elt-platform"
 }
+
+variable "daily_query_quota_gib" {
+  description = "Hard cap on BigQuery query bytes per day for the whole project, in GiB. 10 GiB x 31 days stays far below the 1 TiB monthly free tier."
+  type        = number
+  default     = 10
+}
