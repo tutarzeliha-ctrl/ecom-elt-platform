@@ -1,0 +1,147 @@
+version: 2
+
+# Metric layer (v0.5). Every business number is defined here once; the assistant in
+# Project 5 may only choose from these metrics, never write its own SQL.
+#
+# Status rules (item_status in fct_order_items):
+#   cancelled  never became a sale: excluded from every metric below
+#   returned   was sold, then refunded: in gross_revenue, not in net_revenue
+#   processing / shipped / complete: live sales, in both
+
+models:
+  - name: metricflow_time_spine
+    description: One row per day from 2018-01-01 to 2030-12-31, used by MetricFlow for time grouping.
+    time_spine:
+      standard_granularity_column: date_day
+    columns:
+      - name: date_day
+        granularity: day
+        data_tests: [unique, not_null]
+
+semantic_models:
+  - name: order_items
+    description: One row per order item, from fct_order_items.
+    model: ref('fct_order_items')
+    defaults:
+      agg_time_dimension: created_at
+    entities:
+      - name: order_item
+        type: primary
+        expr: order_item_id
+      - name: order
+        type: foreign
+        expr: order_id
+      - name: user
+        type: foreign
+        expr: user_id
+      - name: product
+        type: foreign
+        expr: product_id
+    dimensions:
+      - name: created_at
+        type: time
+        description: When the item was ordered.
+        type_params:
+          time_granularity: day
+      - name: item_status
+        type: categorical
+        description: processing, shipped, complete, cancelled or returned.
+      - name: category
+        type: categorical
+        description: Product category, e.g. Jeans, Swim, Accessories.
+      - name: department
+        type: categorical
+        description: Men or Women.
+    measures:
+      - name: sale_price_total
+        agg: sum
+        expr: sale_price
+      - name: gross_margin_total
+        agg: sum
+        expr: gross_margin
+      - name: item_count
+        agg: count
+        expr: order_item_id
+      - name: order_count
+        agg: count_distinct
+        expr: order_id
+
+metrics:
+  - name: net_revenue
+    label: Net revenue
+    description: >
+      Revenue that stayed with the business: sale price of items that were not
+      cancelled and not returned. The default meaning of "revenue".
+    type: simple
+    type_params:
+      measure: sale_price_total
+    filter: |
+      {{ Dimension('order_item__item_status') }} not in ('cancelled', 'returned')
+
+  - name: gross_revenue
+    label: Gross revenue
+    description: >
+      Sale price of every item that was not cancelled, including items that were
+      later returned.
+    type: simple
+    type_params:
+      measure: sale_price_total
+    filter: |
+      {{ Dimension('order_item__item_status') }} != 'cancelled'
+
+  - name: orders
+    label: Orders
+    description: Number of distinct orders with at least one item that was not cancelled.
+    type: simple
+    type_params:
+      measure: order_count
+    filter: |
+      {{ Dimension('order_item__item_status') }} != 'cancelled'
+
+  - name: gross_margin
+    label: Gross margin
+    description: >
+      Sale price minus product cost, for items that were not cancelled and not
+      returned (the same items as net_revenue).
+    type: simple
+    type_params:
+      measure: gross_margin_total
+    filter: |
+      {{ Dimension('order_item__item_status') }} not in ('cancelled', 'returned')
+
+  - name: average_order_value
+    label: Average order value
+    description: >
+      Gross revenue divided by orders, both over items that were not cancelled.
+      Measured at order time, before returns.
+    type: ratio
+    type_params:
+      numerator: gross_revenue
+      denominator: orders
+
+  - name: return_rate
+    label: Return rate
+    description: Share of items that were not cancelled and were later returned.
+    type: ratio
+    type_params:
+      numerator: returned_items
+      denominator: items_sold
+
+  # Building blocks for return_rate.
+  - name: items_sold
+    label: Items sold
+    description: Number of items that were not cancelled, including later returns.
+    type: simple
+    type_params:
+      measure: item_count
+    filter: |
+      {{ Dimension('order_item__item_status') }} != 'cancelled'
+
+  - name: returned_items
+    label: Returned items
+    description: Number of items that were returned.
+    type: simple
+    type_params:
+      measure: item_count
+    filter: |
+      {{ Dimension('order_item__item_status') }} = 'returned'
