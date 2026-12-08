@@ -196,6 +196,40 @@ Kept on purpose: the GCP project and billing link, the enabled APIs (`disable_on
 
 `order_items` went *down*: the source rewrites past rows, not only appends. So the check after a rebuild is not "same row counts as before" but "the copy matches today's source", which is what the reconciliation tests in `dbt build` verify (both passed).
 
+## v0.5, done (8 Dec 2026): metric layer (MetricFlow)
+
+Every business number is now defined once, in `dbt/models/marts/_semantic.yml`, on top of `fct_order_items`. Anything that reports these numbers (a dashboard, or the assistant planned for Project 5) chooses from these definitions instead of writing its own SQL.
+
+| Metric | Definition |
+|---|---|
+| `net_revenue` | Sale price of items not cancelled and not returned. The default meaning of "revenue". |
+| `gross_revenue` | Sale price of items not cancelled, including later returns |
+| `orders` | Distinct orders with at least one item not cancelled |
+| `gross_margin` | Sale price minus product cost, same items as `net_revenue` |
+| `average_order_value` | `gross_revenue` / `orders`, at order time, before returns |
+| `return_rate` | Returned items / items not cancelled |
+
+Status rules: a cancelled item never became a sale, so it is excluded from every metric; a returned item was sold and refunded, so it counts in `gross_revenue` but not in `net_revenue`. A daily time spine (`metricflow_time_spine`, 2018 to 2030) lets every metric be grouped by day, week, month or year.
+
+**Checked against independent SQL.** The metrics were queried through MetricFlow (`mf query`, by year) and compared with SQL written by hand against `raw.order_items`, which does not touch the mart or the metric definitions:
+
+| Year | `net_revenue` | `gross_revenue` | `orders` |
+|---|---|---|---|
+| 2019 | 59,448.84 | 67,703.39 | 837 |
+| 2020 | 213,145.62 | 241,820.45 | 2,796 |
+| 2021 | 379,847.53 | 428,698.62 | 4,927 |
+| 2022 | 578,858.70 | 651,379.64 | 7,505 |
+| 2023 | 832,597.85 | 946,781.63 | 10,996 |
+| 2024 | 1,184,587.60 | 1,341,517.61 | 15,538 |
+| 2025 | 1,742,840.72 | 1,971,186.11 | 22,807 |
+| 2026 | 3,118,853.93 | 3,536,242.31 | 41,186 |
+
+Both sides gave these exact values (MetricFlow's output rounded to two decimals): 24 of 24 match. Because the two paths share nothing, the match checks the mart and the metric definitions at once. `gross_margin`, `average_order_value` and `return_rate` were compiled and validated but not yet compared with independent SQL.
+
+**CI checks the definitions before building.** Every pull request runs `dbt parse`, `mf validate-configs --skip-dw` and `mf query --explain` for all six metrics, with no warehouse queries. Both are needed: with a dimension name misspelled on purpose inside a metric filter (`item_statuss`), `mf validate-configs` reported 0 errors, while compiling the metric failed with exit code 1. `mf` also reads the semantic manifest written by `dbt parse`; without the parse it checks the previous version.
+
+**Measured on pull request #6:** the metric step passed (8 metrics, 1 semantic model, 0 errors), and slim CI built 3 nodes: the time spine (4.7k rows, 0 bytes processed, because `generate_date_array` reads no table) and its 2 tests. `fct_order_items` was not rebuilt: a semantic model reads the table but does not change it.
+
 ## Decisions
 
 - **BigQuery location `US`.** The source dataset is in `US`, and one query can only use datasets in one location.
@@ -205,6 +239,7 @@ Kept on purpose: the GCP project and billing link, the enabled APIs (`disable_on
 - **Cost brake that stops, not warns (v0.4).** Project-wide daily query quota in Terraform, on top of per-query `maximum_bytes_billed` and the budget alert.
 - **Keyless CI (v0.3).** GitHub Actions authenticates through Workload Identity Federation, restricted to this repository, as `dbt-runner`: no service account key exists.
 - **Local runs use the pipeline identities.** The developer impersonates `raw-loader` / `dbt-runner` (grant defined in Terraform), so a local run has exactly the pipeline's permissions.
+- **Metrics defined once (v0.5).** Business metrics live in dbt's semantic layer, not in each report's SQL; cancelled items are never revenue, returned items are gross but not net revenue.
 - **Local Terraform state in v0.1.** A GCS backend needs a bucket that exists before it can hold state; it comes in a later release.
 
 ## Run
@@ -235,6 +270,14 @@ cd dbt
 dbt build --profiles-dir .
 ```
 
+Metrics (from `dbt`, after `dbt build` or `dbt parse`):
+
+```powershell
+$env:DBT_PROFILES_DIR = "."
+mf validate-configs --skip-dw
+mf query --metrics net_revenue,gross_revenue,orders --group-by metric_time__year --order metric_time__year
+```
+
 ## Roadmap
 
 - v0.2 (done): load into partitioned `raw`, dbt staging → incremental mart, partition pruning and incremental scans measured, mutation-tested reconciliation
@@ -242,3 +285,5 @@ dbt build --profiles-dir .
 - v0.3.1 (done): production deploy on push to `main`, slim CI on pull requests (`state:modified+ --defer`), measured 10 of 28 nodes
 - v0.4 (part 1, done): measured spend, 10 GiB daily query cap (tested)
 - v0.4 (part 2, done): `terraform destroy` (30 resources) and rebuild from code, measured, with production restored through CI
+- v0.5 (done): metric layer with six metrics in MetricFlow, checked against independent SQL (24 of 24 values), validated and compiled in CI
+- Next: an assistant that answers questions only by choosing from these metrics, scored with an eval set (Project 5, separate repository); remote Terraform state in Cloud Storage
