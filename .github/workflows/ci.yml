@@ -56,6 +56,19 @@ jobs:
 
       - run: pip install -r ../requirements.txt
 
+      # Metric definitions (semantic layer) are checked before anything is built, with
+      # no warehouse queries. validate-configs alone does not catch a misspelled
+      # dimension inside a metric filter, so every metric is also compiled to SQL
+      # (--explain), which fails on any name it cannot resolve.
+      - name: Validate and compile metric definitions (MetricFlow)
+        env:
+          DBT_PROFILES_DIR: .
+        run: |
+          dbt parse
+          mf validate-configs --skip-dw
+          mf query --explain --group-by metric_time__month \
+            --metrics net_revenue,gross_revenue,orders,gross_margin,average_order_value,return_rate
+
       - name: Download the production manifest
         id: state
         run: |
