@@ -230,6 +230,33 @@ Both sides gave these exact values (MetricFlow's output rounded to two decimals)
 
 **Measured on pull request #6:** the metric step passed (8 metrics, 1 semantic model, 0 errors), and slim CI built 3 nodes: the time spine (4.7k rows, 0 bytes processed, because `generate_date_array` reads no table) and its 2 tests. `fct_order_items` was not rebuilt: a semantic model reads the table but does not change it.
 
+## v0.6, done (19 Dec 2026): Power BI dashboard
+
+A one-page report in Power BI Desktop on `marts.fct_order_items` (Import mode, 181,018 rows).
+
+![Power BI dashboard](bi/powerbi/dashboard.png)
+
+- Cards: net revenue, orders, average order value, gross margin %
+- Net revenue by month (line; the last month is partial) and by category (bar, gross margin % in the tooltip)
+- Slicers: `item_status`, `department`
+
+The DAX measures (`bi/powerbi/measures.dax`) use the same status rules as the v0.5 metrics: cancelled items are excluded everywhere; returned items count in gross revenue, orders and AOV, but not in net revenue or gross margin. Each measure filters with `KEEPFILTERS`, so the `item_status` slicer still narrows it instead of being overridden.
+
+**Checked against BigQuery.** After a refresh, with no slicer selected, the report was compared with a SQL query on the same table and the same status rules (`bi/powerbi/reconciliation.sql`), on 19 Dec 2026:
+
+| Value | Power BI | BigQuery SQL |
+|---|---|---|
+| Rows | 181,018 | 181,018 |
+| Net revenue | $8,110,181 | 8,110,180.80 |
+| Gross revenue | $9,185,330 | 9,185,329.77 |
+| Orders | 106,457 | 106,457 |
+| AOV | $86.28 | 86.28 |
+| Gross margin % | 51.9% | 0.5188 |
+
+6 of 6 match at the precision the report displays (revenue to the dollar, AOV to the cent, margin to 0.1 point). The row count shows the import kept every row. Both sides read the same mart, so this checks the import and the DAX measures, not the mart itself; the mart is checked by the reconciliation tests in `dbt build` and by the independent SQL in v0.5. The net revenue total also equals the sum of the v0.5 yearly `net_revenue` values (8,110,180.79; the 0.01 gap comes from rounding each year).
+
+Files: `bi/powerbi/ecom_dashboard.pbix` (Power BI Desktop; the file holds the imported data, so it opens without access to the project, and a refresh needs BigQuery access), `bi/powerbi/dashboard.png`, `bi/powerbi/measures.dax`, `bi/powerbi/reconciliation.sql`.
+
 ## Decisions
 
 - **BigQuery location `US`.** The source dataset is in `US`, and one query can only use datasets in one location.
@@ -240,6 +267,7 @@ Both sides gave these exact values (MetricFlow's output rounded to two decimals)
 - **Keyless CI (v0.3).** GitHub Actions authenticates through Workload Identity Federation, restricted to this repository, as `dbt-runner`: no service account key exists.
 - **Local runs use the pipeline identities.** The developer impersonates `raw-loader` / `dbt-runner` (grant defined in Terraform), so a local run has exactly the pipeline's permissions.
 - **Metrics defined once (v0.5).** Business metrics live in dbt's semantic layer, not in each report's SQL; cancelled items are never revenue, returned items are gross but not net revenue.
+- **One set of status rules (v0.6).** The Power BI measures repeat the metric layer's rules instead of inventing their own, so a number means the same thing in the dashboard, in MetricFlow and in SQL.
 - **Local Terraform state in v0.1.** A GCS backend needs a bucket that exists before it can hold state; it comes in a later release.
 
 ## Run
@@ -286,4 +314,5 @@ mf query --metrics net_revenue,gross_revenue,orders --group-by metric_time__year
 - v0.4 (part 1, done): measured spend, 10 GiB daily query cap (tested)
 - v0.4 (part 2, done): `terraform destroy` (30 resources) and rebuild from code, measured, with production restored through CI
 - v0.5 (done): metric layer with six metrics in MetricFlow, checked against independent SQL (24 of 24 values), validated and compiled in CI
+- v0.6 (done): one-page Power BI dashboard on the mart, checked against BigQuery SQL (6 of 6 values)
 - Next: an assistant that answers questions only by choosing from these metrics, scored with an eval set (Project 5, separate repository); remote Terraform state in Cloud Storage

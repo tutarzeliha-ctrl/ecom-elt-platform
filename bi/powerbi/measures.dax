@@ -1,0 +1,21 @@
+// DAX measures in ecom_dashboard.pbix (table: fct_order_items).
+// Status rules match the MetricFlow metrics in dbt/models/marts/_semantic.yml.
+// KEEPFILTERS keeps the item_status slicer working on top of each measure's own filter.
+
+Net Revenue = CALCULATE ( SUM ( fct_order_items[sale_price] ), KEEPFILTERS ( NOT fct_order_items[item_status] IN { "cancelled", "returned" } ) )
+
+Gross Revenue = CALCULATE ( SUM ( fct_order_items[sale_price] ), KEEPFILTERS ( fct_order_items[item_status] <> "cancelled" ) )
+
+Orders = CALCULATE ( DISTINCTCOUNT ( fct_order_items[order_id] ), KEEPFILTERS ( fct_order_items[item_status] <> "cancelled" ) )
+
+AOV = DIVIDE ( [Gross Revenue], [Orders] )
+
+Gross Margin = CALCULATE ( SUM ( fct_order_items[gross_margin] ), KEEPFILTERS ( NOT fct_order_items[item_status] IN { "cancelled", "returned" } ) )
+
+Gross Margin % = DIVIDE ( [Gross Margin], [Net Revenue] )
+
+// Used only for the reconciliation, not shown in the report.
+Row Count = COUNTROWS ( fct_order_items )
+
+// Calculated column for the monthly trend.
+Order Month = DATE ( YEAR ( fct_order_items[created_at] ), MONTH ( fct_order_items[created_at] ), 1 )
