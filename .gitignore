@@ -16,3 +16,5 @@ logs/
 dbt_packages/
 .venv/
 .user.yml
+# Databricks port: local Parquet exports of raw (data, not code)
+databricks/export/

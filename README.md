@@ -257,6 +257,74 @@ The DAX measures (`bi/powerbi/measures.dax`) use the same status rules as the v0
 
 Files: `bi/powerbi/ecom_dashboard.pbix` (Power BI Desktop; the file holds the imported data, so it opens without access to the project, and a refresh needs BigQuery access), `bi/powerbi/dashboard.png`, `bi/powerbi/measures.dax`, `bi/powerbi/reconciliation.sql`.
 
+## v0.7, done (19 Dec 2026): Databricks port (Delta Lake, bronze / silver / gold)
+
+The same raw data, rebuilt on Databricks (Free Edition, serverless compute) as Delta tables and reconciled with BigQuery. Everything lives under the schema `workspace.ecom`; the code is in `databricks/`.
+
+| Step | File | What it does |
+|---|---|---|
+| Export | `databricks/export_raw.py` | Reads the four `raw` tables as `dbt-runner` through the table read API (no query job, nothing billed) and writes Parquet. Stops if the rows written differ from the table's row count. The files go into the volume `workspace.ecom.raw_files`. |
+| Setup | `databricks/00_setup.sql` | Schema and volume. |
+| Bronze | `databricks/01_bronze.sql` | One Delta table per source table, not cleaned, plus `_source_file` and `_ingested_at`. |
+| Silver | `databricks/02_silver.sql` | The same rules as the dbt staging models (for example `lower(status)`), loaded with `MERGE`. The status rule is a `CHECK` constraint on the table. |
+| Gold | `databricks/03_gold.sql` | `fct_order_items` as in dbt, with liquid clustering on `(item_status, product_id)`, the reconciliation query and a recovery drill. |
+
+**Checks, run on 19 Dec 2026**
+
+Bronze against BigQuery `raw`, same snapshot: 4 of 4 tables match.
+
+| Table | BigQuery `raw` | Delta bronze |
+|---|---|---|
+| order_items | 181,018 | 181,018 |
+| orders | 125,277 | 125,277 |
+| products | 29,120 | 29,120 |
+| users | 100,000 | 100,000 |
+
+Silver `MERGE`, read from the table history (`DESCRIBE HISTORY`):
+
+| Version | Operation | Inserted | Updated | Deleted |
+|---|---|---|---|---|
+| 2 | MERGE | 181,018 | 0 | 0 |
+| 3 | MERGE (same input) | 0 | 0 | 0 |
+| 4 | MERGE (same input) | 0 | 0 | 0 |
+
+Unchanged rows are matched but not rewritten, so a re-run with the same input changes nothing. Silver checks: 0 duplicate IDs, 0 null IDs, 0 unknown statuses. Inserting an item with status `refunded` was rejected by the constraint (`DELTA_VIOLATE_CONSTRAINT_WITH_VALUES`), so the row never reached the table.
+
+Gold against BigQuery `marts.fct_order_items`, the same query with the same status rules: 6 of 6 match exactly, and they are the values the Power BI report shows (v0.6). 0 items without a product cost.
+
+| Value | BigQuery mart | Delta gold |
+|---|---|---|
+| Rows | 181,018 | 181,018 |
+| Net revenue | 8,110,180.80 | 8,110,180.80 |
+| Gross revenue | 9,185,329.77 | 9,185,329.77 |
+| Orders | 106,457 | 106,457 |
+| AOV | 86.28 | 86.28 |
+| Gross margin % | 0.5188 | 0.5188 |
+
+**Recovery drill.** A deliberate bad write: `DELETE` of every returned item in gold (18,047 rows), then the reconciliation, then `RESTORE TABLE ... TO VERSION AS OF 0`.
+
+| Value | Before | After the delete | After the restore |
+|---|---|---|---|
+| Rows | 181,018 | 162,971 | 181,018 |
+| Net revenue | 8,110,180.80 | 8,110,180.80 | 8,110,180.80 |
+| Gross revenue | 9,185,329.77 | 8,110,180.80 | 9,185,329.77 |
+| Orders | 106,457 | 93,921 | 106,457 |
+| AOV | 86.28 | 86.35 | 86.28 |
+| Gross margin % | 0.5188 | 0.5188 | 0.5188 |
+
+Net revenue and gross margin did not move, because returned items are not part of them, and AOV moved by only 0.07. The row count, gross revenue and orders caught the loss. This is why the reconciliation compares several values, including the row count, and not only the headline metric.
+
+**BigQuery and Delta, side by side**
+
+| | BigQuery (dbt) | Databricks (Delta) |
+|---|---|---|
+| Incremental load | `insert_overwrite`: the latest monthly partitions are rebuilt | `MERGE` on `order_item_id`: insert new, update changed, delete items that left the source; unchanged rows untouched |
+| Layout | partitioned by month, clustered by `(item_status, product_id)` | liquid clustering on the same columns; no partitions at 181k rows |
+| Status rule | `accepted_values` test in staging; a failure stops the build | `CHECK` constraint; the write itself is rejected |
+| Undoing a bad write | rebuild from code (v0.4) | `RESTORE` to an earlier version from the table history |
+
+Not done here: the dbt project does not run on Databricks. The mart uses BigQuery-specific SQL (`insert_overwrite`, `_dbt_max_partition`), so running it through `dbt-databricks` needs adapter-specific macros. The port runs as SQL in a notebook, not on a schedule, and on Databricks Free Edition, not on Azure Databricks.
+
 ## Decisions
 
 - **BigQuery location `US`.** The source dataset is in `US`, and one query can only use datasets in one location.
@@ -268,6 +336,7 @@ Files: `bi/powerbi/ecom_dashboard.pbix` (Power BI Desktop; the file holds the im
 - **Local runs use the pipeline identities.** The developer impersonates `raw-loader` / `dbt-runner` (grant defined in Terraform), so a local run has exactly the pipeline's permissions.
 - **Metrics defined once (v0.5).** Business metrics live in dbt's semantic layer, not in each report's SQL; cancelled items are never revenue, returned items are gross but not net revenue.
 - **One set of status rules (v0.6).** The Power BI measures repeat the metric layer's rules instead of inventing their own, so a number means the same thing in the dashboard, in MetricFlow and in SQL.
+- **A port, checked like a release (v0.7).** Databricks runs on the same raw snapshot with the same rules, so it is checked by reconciliation against BigQuery, not by eye.
 - **Local Terraform state in v0.1.** A GCS backend needs a bucket that exists before it can hold state; it comes in a later release.
 
 ## Run
@@ -315,4 +384,5 @@ mf query --metrics net_revenue,gross_revenue,orders --group-by metric_time__year
 - v0.4 (part 2, done): `terraform destroy` (30 resources) and rebuild from code, measured, with production restored through CI
 - v0.5 (done): metric layer with six metrics in MetricFlow, checked against independent SQL (24 of 24 values), validated and compiled in CI
 - v0.6 (done): one-page Power BI dashboard on the mart, checked against BigQuery SQL (6 of 6 values)
+- v0.7 (done): Databricks port on Delta Lake (bronze / silver / gold), reconciled with BigQuery (4 of 4 row counts, 6 of 6 values), idempotent `MERGE`, a `CHECK` constraint and a time-travel recovery drill
 - Next: an assistant that answers questions only by choosing from these metrics, scored with an eval set (Project 5, separate repository); remote Terraform state in Cloud Storage
