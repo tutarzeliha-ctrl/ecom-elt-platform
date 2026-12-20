@@ -1,14 +1,17 @@
-"""Train the return-prediction model and save it with its metadata.
+"""Train the return-prediction model, track every run in MLflow and
+register the best run as a new version of "return_model".
 
-The split is by time, not random: the model is trained on older items
-and tested on the newest 20%, the same way it would be used in real life.
+Three runs with different regularisation strengths (alpha = 1/C; scikit-learn
+1.10 deprecates C). Registering a version does not deploy it: promotion is a
+separate step (promote.py).
+
+MLflow is imported inside main(), so tests and the CI test model can
+import build_model and FEATURES without MLflow installed.
 """
 
-import json
-from datetime import datetime, timezone
+import subprocess
 from pathlib import Path
 
-import joblib
 import pandas as pd
 import sklearn
 from sklearn.compose import ColumnTransformer
@@ -19,13 +22,17 @@ from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 BASE = Path(__file__).parent
 DATA = BASE / "data" / "training.csv"
-ARTIFACTS = BASE / "artifacts"
+TRACKING_URI = f"sqlite:///{(BASE / 'mlflow.db').as_posix()}"
+ARTIFACT_ROOT = (BASE / "mlruns").as_uri()
+EXPERIMENT = "return-prediction"
+MODEL_NAME = "return_model"
 
 CATEGORICAL = ["category", "department", "order_month", "order_dayofweek"]
 NUMERIC = ["sale_price", "product_cost"]
 FEATURES = CATEGORICAL + NUMERIC
 TARGET = "is_returned"
 TEST_SHARE = 0.2
+ALPHAS = [10.0, 1.0, 0.1]
 
 
 def add_time_features(df: pd.DataFrame) -> pd.DataFrame:
@@ -38,7 +45,7 @@ def add_time_features(df: pd.DataFrame) -> pd.DataFrame:
     return df.sort_values("created_at").reset_index(drop=True)
 
 
-def build_model() -> Pipeline:
+def build_model(alpha: float = 1.0) -> Pipeline:
     preprocess = ColumnTransformer(
         [
             ("cat", OneHotEncoder(handle_unknown="ignore"), CATEGORICAL),
@@ -48,42 +55,76 @@ def build_model() -> Pipeline:
     return Pipeline(
         [
             ("preprocess", preprocess),
-            ("classifier", LogisticRegression(max_iter=1000)),
+            ("classifier", LogisticRegression(alpha=alpha, max_iter=1000)),
         ]
     )
 
 
-def main() -> None:
-    df = add_time_features(pd.read_csv(DATA))
+def git_commit() -> str:
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            capture_output=True, text=True, check=True,
+        )
+        return result.stdout.strip()
+    except Exception:
+        return "unknown"
 
+
+def main() -> None:
+    import mlflow
+    import mlflow.sklearn
+    from mlflow import MlflowClient
+
+    mlflow.set_tracking_uri(TRACKING_URI)
+    client = MlflowClient()
+    if client.get_experiment_by_name(EXPERIMENT) is None:
+        client.create_experiment(EXPERIMENT, artifact_location=ARTIFACT_ROOT)
+    mlflow.set_experiment(EXPERIMENT)
+
+    df = add_time_features(pd.read_csv(DATA))
     cutoff = int(len(df) * (1 - TEST_SHARE))
     train, test = df.iloc[:cutoff], df.iloc[cutoff:]
+    commit = git_commit()
 
-    model = build_model()
-    model.fit(train[FEATURES], train[TARGET])
+    results = []
+    for alpha in ALPHAS:
+        with mlflow.start_run(run_name=f"logreg_alpha{alpha}"):
+            model = build_model(alpha)
+            model.fit(train[FEATURES], train[TARGET])
+            auc = roc_auc_score(test[TARGET], model.predict_proba(test[FEATURES])[:, 1])
 
-    proba = model.predict_proba(test[FEATURES])[:, 1]
-    auc = roc_auc_score(test[TARGET], proba)
+            mlflow.log_params(
+                {
+                    "model": "logistic_regression",
+                    "alpha": alpha,
+                    "features": ",".join(FEATURES),
+                    "split": "time",
+                    "test_share": TEST_SHARE,
+                    "train_until": train["created_at"].max().isoformat(),
+                    "git_commit": commit,
+                    "sklearn_version": sklearn.__version__,
+                }
+            )
+            mlflow.log_metrics(
+                {
+                    "test_roc_auc": auc,
+                    "train_rows": len(train),
+                    "test_rows": len(test),
+                    "return_rate_train": train[TARGET].mean(),
+                    "return_rate_test": test[TARGET].mean(),
+                }
+            )
+            info = mlflow.sklearn.log_model(
+                model, name="model", input_example=test[FEATURES].head(3)
+            )
+            results.append((auc, alpha, info.model_uri))
+            print(f"alpha={alpha}: test ROC AUC {auc:.4f}")
 
-    model_version = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
-    metadata = {
-        "model_version": model_version,
-        "trained_at": datetime.now(timezone.utc).isoformat(),
-        "features": FEATURES,
-        "train_rows": len(train),
-        "test_rows": len(test),
-        "train_until": train["created_at"].max().isoformat(),
-        "test_roc_auc": round(auc, 4),
-        "return_rate_train": round(train[TARGET].mean(), 4),
-        "return_rate_test": round(test[TARGET].mean(), 4),
-        "sklearn_version": sklearn.__version__,
-    }
-
-    ARTIFACTS.mkdir(exist_ok=True)
-    joblib.dump(model, ARTIFACTS / "model.joblib")
-    (ARTIFACTS / "metadata.json").write_text(json.dumps(metadata, indent=2))
-
-    print(json.dumps(metadata, indent=2))
+    best_auc, best_alpha, best_uri = max(results)
+    version = mlflow.register_model(best_uri, MODEL_NAME)
+    print(f"\nRegistered {MODEL_NAME} version {version.version} (alpha={best_alpha}, test ROC AUC {best_auc:.4f})")
+    print(f"Not deployed yet. Promote it with: python ml/promote.py {version.version}")
 
 
 if __name__ == "__main__":
