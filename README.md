@@ -230,7 +230,7 @@ Both sides gave these exact values (MetricFlow's output rounded to two decimals)
 
 **Measured on pull request #6:** the metric step passed (8 metrics, 1 semantic model, 0 errors), and slim CI built 3 nodes: the time spine (4.7k rows, 0 bytes processed, because `generate_date_array` reads no table) and its 2 tests. `fct_order_items` was not rebuilt: a semantic model reads the table but does not change it.
 
-## v0.6, done (19 Dec 2026): Power BI dashboard
+## v0.5.1, done (19 Dec 2026): Power BI dashboard
 
 A one-page report in Power BI Desktop on `marts.fct_order_items` (Import mode, 181,018 rows).
 
@@ -257,7 +257,7 @@ The DAX measures (`bi/powerbi/measures.dax`) use the same status rules as the v0
 
 Files: `bi/powerbi/ecom_dashboard.pbix` (Power BI Desktop; the file holds the imported data, so it opens without access to the project, and a refresh needs BigQuery access), `bi/powerbi/dashboard.png`, `bi/powerbi/measures.dax`, `bi/powerbi/reconciliation.sql`.
 
-## v0.7, done (19 Dec 2026): Databricks port (Delta Lake, bronze / silver / gold)
+## v0.5.2, done (19 Dec 2026): Databricks port (Delta Lake, bronze / silver / gold)
 
 The same raw data, rebuilt on Databricks (Free Edition, serverless compute) as Delta tables and reconciled with BigQuery. Everything lives under the schema `workspace.ecom`; the code is in `databricks/`.
 
@@ -290,7 +290,7 @@ Silver `MERGE`, read from the table history (`DESCRIBE HISTORY`):
 
 Unchanged rows are matched but not rewritten, so a re-run with the same input changes nothing. Silver checks: 0 duplicate IDs, 0 null IDs, 0 unknown statuses. Inserting an item with status `refunded` was rejected by the constraint (`DELTA_VIOLATE_CONSTRAINT_WITH_VALUES`), so the row never reached the table.
 
-Gold against BigQuery `marts.fct_order_items`, the same query with the same status rules: 6 of 6 match exactly, and they are the values the Power BI report shows (v0.6). 0 items without a product cost.
+Gold against BigQuery `marts.fct_order_items`, the same query with the same status rules: 6 of 6 match exactly, and they are the values the Power BI report shows (v0.5.1). 0 items without a product cost.
 
 | Value | BigQuery mart | Delta gold |
 |---|---|---|
@@ -325,6 +325,17 @@ Net revenue and gross margin did not move, because returned items are not part o
 
 Not done here: the dbt project does not run on Databricks. The mart uses BigQuery-specific SQL (`insert_overwrite`, `_dbt_max_partition`), so running it through `dbt-databricks` needs adapter-specific macros. The port runs as SQL in a notebook, not on a schedule, and on Databricks Free Edition, not on Azure Databricks.
 
+## v0.6–v0.7, done (20 Dec 2026): model serving and tracking
+
+A return-prediction model, served with FastAPI in Docker (v0.6) and tracked in MLflow with promotion by alias (v0.7). Full details: [ml/README.md](ml/README.md).
+
+- Training data: 63,321 completed or returned order items exported from the mart; time-based split (last 20% as test), features known at order time only
+- The model is a deliberate baseline: test ROC AUC is about 0.50, so it does not predict returns. This layer is about tracking, packaging, validation, testing and deployment, not accuracy
+- API: `/health`, `/ready` (503 until a model is loaded) and `/predict`, which returns the model version with every answer; invalid input gets 422
+- Image: non-root user, MLflow kept out of the serving image; local latency over 1,000 sequential requests: p50 6 ms, p95 8 ms
+- CI on every pull request that touches `ml/`: 9 API tests, then a container smoke test (`/ready`, non-root check, one prediction); a deliberately broken commit turned it red and the revert turned it green
+- MLflow: three runs logged with parameters, metrics and git commit; the best run is registered, and moving the `champion` alias from version 1 to 2 changed the served model with no code change
+
 ## Decisions
 
 - **BigQuery location `US`.** The source dataset is in `US`, and one query can only use datasets in one location.
@@ -335,8 +346,9 @@ Not done here: the dbt project does not run on Databricks. The mart uses BigQuer
 - **Keyless CI (v0.3).** GitHub Actions authenticates through Workload Identity Federation, restricted to this repository, as `dbt-runner`: no service account key exists.
 - **Local runs use the pipeline identities.** The developer impersonates `raw-loader` / `dbt-runner` (grant defined in Terraform), so a local run has exactly the pipeline's permissions.
 - **Metrics defined once (v0.5).** Business metrics live in dbt's semantic layer, not in each report's SQL; cancelled items are never revenue, returned items are gross but not net revenue.
-- **One set of status rules (v0.6).** The Power BI measures repeat the metric layer's rules instead of inventing their own, so a number means the same thing in the dashboard, in MetricFlow and in SQL.
-- **A port, checked like a release (v0.7).** Databricks runs on the same raw snapshot with the same rules, so it is checked by reconciliation against BigQuery, not by eye.
+- **One set of status rules (v0.5.1).** The Power BI measures repeat the metric layer's rules instead of inventing their own, so a number means the same thing in the dashboard, in MetricFlow and in SQL.
+- **A port, checked like a release (v0.5.2).** Databricks runs on the same raw snapshot with the same rules, so it is checked by reconciliation against BigQuery, not by eye.
+- **Serving image without MLflow (v0.7).** Promotion exports the champion model to a file; the API loads that file, so the image stays small and does not depend on the tracking server.
 - **Local Terraform state in v0.1.** A GCS backend needs a bucket that exists before it can hold state; it comes in a later release.
 
 ## Run
@@ -383,6 +395,8 @@ mf query --metrics net_revenue,gross_revenue,orders --group-by metric_time__year
 - v0.4 (part 1, done): measured spend, 10 GiB daily query cap (tested)
 - v0.4 (part 2, done): `terraform destroy` (30 resources) and rebuild from code, measured, with production restored through CI
 - v0.5 (done): metric layer with six metrics in MetricFlow, checked against independent SQL (24 of 24 values), validated and compiled in CI
-- v0.6 (done): one-page Power BI dashboard on the mart, checked against BigQuery SQL (6 of 6 values)
-- v0.7 (done): Databricks port on Delta Lake (bronze / silver / gold), reconciled with BigQuery (4 of 4 row counts, 6 of 6 values), idempotent `MERGE`, a `CHECK` constraint and a time-travel recovery drill
+- v0.5.1 (done): one-page Power BI dashboard on the mart, checked against BigQuery SQL (6 of 6 values)
+- v0.5.2 (done): Databricks port on Delta Lake (bronze / silver / gold), reconciled with BigQuery (4 of 4 row counts, 6 of 6 values), idempotent `MERGE`, a `CHECK` constraint and a time-travel recovery drill
+- v0.6 (done): baseline return model served with FastAPI in a non-root Docker image, API tests and a container smoke test in CI
+- v0.7 (done): MLflow tracking and model registry, promotion by alias with no code change
 - Next: an assistant that answers questions only by choosing from these metrics, scored with an eval set (Project 5, separate repository); remote Terraform state in Cloud Storage
