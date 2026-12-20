@@ -18,3 +18,5 @@ dbt_packages/
 .user.yml
 # Databricks port: local Parquet exports of raw (data, not code)
 databricks/export/
+ml/data/
+ml/artifacts/
