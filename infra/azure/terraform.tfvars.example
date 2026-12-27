@@ -1,0 +1,4 @@
+# Copy to terraform.tfvars (not committed) and fill in.
+subscription_id      = "00000000-0000-0000-0000-000000000000"
+storage_account_name = "stecomeltaz01"
+key_vault_name       = "kv-ecomelt-az01"
