@@ -1,6 +1,6 @@
 # ecom-elt-platform
 
-Personal portfolio project: an ELT platform on Google Cloud, with infrastructure defined in Terraform. Source data is the public `bigquery-public-data.thelook_ecommerce` dataset.
+Personal portfolio project: an ELT platform on Google Cloud, with infrastructure defined in Terraform, and the same least-privilege setup on Azure (v0.8). Source data is the public `bigquery-public-data.thelook_ecommerce` dataset.
 
 ## Status
 
@@ -336,6 +336,16 @@ A return-prediction model, served with FastAPI in Docker (v0.6) and tracked in M
 - CI on every pull request that touches `ml/`: 9 API tests, then a container smoke test (`/ready`, non-root check, one prediction); a deliberately broken commit turned it red and the revert turned it green
 - MLflow: three runs logged with parameters, metrics and git commit; the best run is registered, and moving the `champion` alias from version 1 to 2 changed the served model with no code change
 
+## v0.8–v0.8.1, done (28–29 Dec 2026): Azure and keyless CI on Azure
+
+The same approach on Azure, in Terraform: ADLS Gen2 storage with `raw` and `restricted` containers, a Key Vault with RBAC and two fake secrets, and a user-assigned managed identity for the application. Full details: [infra/azure/README.md](infra/azure/README.md).
+
+- The identity has two roles, each on the narrowest scope: Storage Blob Data Contributor on the `raw` container, Key Vault Secrets User on the `app-db-password` secret
+- Tested with the identity's own sign-in: writing `raw` and reading `app-db-password` succeed; listing `restricted` and reading `admin-api-key` are refused (`ForbiddenByRbac`)
+- `terraform destroy` removed all 12 resources; rebuilt from code (06:11) with the same four results
+- v0.8.1: GitHub Actions signs in as the application identity with OIDC (federated credential, `main` only), no stored secret, and runs the same four checks on every change to `infra/azure/`. A refusal passes only with the expected reason, so a typo in a name does not count as a pass
+- The first two CI runs failed for real reasons: the token's subject carries owner and repository IDs (AADSTS700213), and GitHub's `bash -e` ended the step on an expected refusal. Both are fixed; run #3 and later pass 4 of 4
+
 ## Decisions
 
 - **BigQuery location `US`.** The source dataset is in `US`, and one query can only use datasets in one location.
@@ -349,6 +359,7 @@ A return-prediction model, served with FastAPI in Docker (v0.6) and tracked in M
 - **One set of status rules (v0.5.1).** The Power BI measures repeat the metric layer's rules instead of inventing their own, so a number means the same thing in the dashboard, in MetricFlow and in SQL.
 - **A port, checked like a release (v0.5.2).** Databricks runs on the same raw snapshot with the same rules, so it is checked by reconciliation against BigQuery, not by eye.
 - **Serving image without MLflow (v0.7).** Promotion exports the champion model to a file; the API loads that file, so the image stays small and does not depend on the tracking server.
+- **Azure CI checks access, it does not deploy (v0.8.1).** It signs in as the application's own identity, so CI has exactly the application's two roles and proves them on every run; `terraform plan` in CI waits for a remote backend.
 - **Local Terraform state in v0.1.** A GCS backend needs a bucket that exists before it can hold state; it comes in a later release.
 
 ## Run
@@ -399,4 +410,6 @@ mf query --metrics net_revenue,gross_revenue,orders --group-by metric_time__year
 - v0.5.2 (done): Databricks port on Delta Lake (bronze / silver / gold), reconciled with BigQuery (4 of 4 row counts, 6 of 6 values), idempotent `MERGE`, a `CHECK` constraint and a time-travel recovery drill
 - v0.6 (done): baseline return model served with FastAPI in a non-root Docker image, API tests and a container smoke test in CI
 - v0.7 (done): MLflow tracking and model registry, promotion by alias with no code change
+- v0.8 (done): Azure in Terraform (ADLS Gen2, Key Vault, managed identity), least privilege tested with the identity's own sign-in, destroy and rebuild
+- v0.8.1 (done): keyless CI on Azure (GitHub OIDC), the same four access checks on every change to `main`
 - Next: an assistant that answers questions only by choosing from these metrics, scored with an eval set (Project 5, separate repository); remote Terraform state in Cloud Storage
