@@ -33,7 +33,10 @@ jobs:
       - name: Check allowed and refused access
         shell: bash
         run: |
-          set -u
+          # GitHub runs `shell: bash` as `bash -e -o pipefail`: the first refused
+          # command (T2) would end the step before it is reported. Turn -e off and
+          # decide the result from every check's exit code instead.
+          set +e -u
           fail=0
 
           # expect <name> <expected exit code> <text the output must contain>
