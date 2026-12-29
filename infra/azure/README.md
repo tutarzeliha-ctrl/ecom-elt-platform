@@ -45,7 +45,15 @@ The job runs the same four checks as `verify_access.ps1`, directly on the GitHub
 
 Why the application identity and not a separate deploy identity: this job does not deploy, it checks access. Running it as the application means CI has exactly the application's two roles and proves them on every run.
 
-Results: [AÇIKLA — filled in after the first run].
+Results, first three runs on `main` (Dec 29, 2026):
+
+| Run | Stopped at | Cause | Fix |
+|---|---|---|---|
+| #1 | Sign-in | AADSTS700213: the token's subject carries owner and repository IDs, the credential did not | Subject changed to the form the token presents (PR #15) |
+| #2 | T2, unreported | GitHub runs `shell: bash` as `bash -e -o pipefail`, so the expected refusal ended the step | `set +e`; the result comes from `exit $fail` (PR #16) |
+| #3 | – | Signed in with OIDC; T1–T4 PASS (exit 0, 1, 0, 1) | – |
+
+The offline test of the check script had run without `-e`, which is why #2 was not caught before merge. It is now tested under `bash -eo pipefail`.
 
 ## Decisions
 
