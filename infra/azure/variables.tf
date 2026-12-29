@@ -38,9 +38,9 @@ variable "soft_delete_retention_days" {
 }
 
 variable "github_repository" {
-  description = "owner/name of the repository whose GitHub Actions may sign in as the application identity."
+  description = "Repository part of the GitHub OIDC subject, exactly as the token presents it. This repository's tokens carry immutable IDs: owner@owner_id/name@repo_id. A plain owner/name never matches (AADSTS700213)."
   type        = string
-  default     = "tutarzeliha-ctrl/ecom-elt-platform"
+  default     = "tutarzeliha-ctrl@233605818/ecom-elt-platform@1485171913"
 }
 
 variable "github_branch" {
