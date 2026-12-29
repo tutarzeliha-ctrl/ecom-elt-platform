@@ -39,7 +39,7 @@ Not checked: T2 reports the CLI's permission message; the HTTP status line itsel
 
 ## Keyless CI (v0.8.1)
 
-`.github/workflows/azure-access-check.yml` signs in as the application's managed identity with GitHub's short-lived OIDC token. A federated credential on the identity trusts one subject only: `repo:tutarzeliha-ctrl/ecom-elt-platform:ref:refs/heads/main`. No client secret or key is stored in GitHub; the four repository variables it reads (client ID, tenant ID, storage account, vault name) are identifiers, not secrets.
+`.github/workflows/azure-access-check.yml` signs in as the application's managed identity with GitHub's short-lived OIDC token. A federated credential on the identity trusts one subject only: `repo:tutarzeliha-ctrl@233605818/ecom-elt-platform@1485171913:ref:refs/heads/main`. GitHub puts the owner's and repository's immutable IDs into this repository's subject, so the plain `owner/name` form was refused on the first run (AADSTS700213) and the credential now uses the form the token presents. No client secret or key is stored in GitHub; the four repository variables it reads (client ID, tenant ID, storage account, vault name) are identifiers, not secrets.
 
 The job runs the same four checks as `verify_access.ps1`, directly on the GitHub runner, and fails the build if any result changes. A refusal passes only with the expected reason (`required permissions` for storage, `ForbiddenByRbac` for Key Vault), so a typo in a name, which also fails but with "not found", does not count as a pass.
 
