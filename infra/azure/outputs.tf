@@ -31,3 +31,13 @@ output "app_role_scopes" {
     "Key Vault Secrets User"        = local.app_db_password_scope
   }
 }
+
+output "github_actions_variables" {
+  description = "Repository variables (Settings > Secrets and variables > Actions > Variables) for azure-access-check.yml. None of them is a secret."
+  value = {
+    AZURE_CLIENT_ID       = azurerm_user_assigned_identity.app.client_id
+    AZURE_TENANT_ID       = data.azurerm_client_config.current.tenant_id
+    AZURE_STORAGE_ACCOUNT = azurerm_storage_account.lake.name
+    AZURE_KEY_VAULT       = azurerm_key_vault.this.name
+  }
+}

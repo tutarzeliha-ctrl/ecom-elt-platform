@@ -1,0 +1,72 @@
+name: Azure access check
+
+# Signs in as the application's managed identity with GitHub's OIDC token (no stored
+# secret) and checks that it can do exactly what infra/azure grants it, and no more.
+# The federated credential trusts the main branch only, so this runs on main.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "infra/azure/**"
+      - ".github/workflows/azure-access-check.yml"
+  workflow_dispatch:
+
+permissions:
+  id-token: write # lets the job request an OIDC token from GitHub
+  contents: read
+
+jobs:
+  access-check:
+    runs-on: ubuntu-latest
+    env:
+      SA: ${{ vars.AZURE_STORAGE_ACCOUNT }}
+      KV: ${{ vars.AZURE_KEY_VAULT }}
+    steps:
+      - name: Sign in as the application identity (OIDC, no secret)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          # The identity has data roles only, no role on the subscription.
+          allow-no-subscriptions: true
+
+      - name: Check allowed and refused access
+        shell: bash
+        run: |
+          set -u
+          fail=0
+
+          # expect <name> <expected exit code> <text the output must contain>
+          # A refusal only counts if it is the expected refusal: a typo in a name
+          # would also fail, with a different message.
+          expect() {
+            local name="$1" want_code="$2" want_text="$3" code="$4" out="$5"
+            if [ "$code" = "$want_code" ] && grep -qi -- "$want_text" <<<"$out"; then
+              echo "PASS $name (exit $code)"
+            else
+              echo "FAIL $name: expected exit $want_code and '$want_text', got exit $code"
+              echo "$out"
+              fail=1
+            fi
+          }
+
+          echo "written by $GITHUB_REPOSITORY run $GITHUB_RUN_ID" > ci-check.txt
+
+          out=$(az storage blob upload --account-name "$SA" -c raw -n ci-check.txt \
+                -f ci-check.txt --overwrite --auth-mode login -o none 2>&1); code=$?
+          expect "T1 write raw" 0 "" "$code" "$out"
+
+          out=$(az storage blob list --account-name "$SA" -c restricted \
+                --auth-mode login -o none 2>&1); code=$?
+          expect "T2 list restricted is refused" 1 "required permissions" "$code" "$out"
+
+          # Only the secret's name is printed, never its value.
+          out=$(az keyvault secret show --vault-name "$KV" -n app-db-password \
+                --query name -o tsv 2>&1); code=$?
+          expect "T3 read app-db-password" 0 "app-db-password" "$code" "$out"
+
+          out=$(az keyvault secret show --vault-name "$KV" -n admin-api-key \
+                --query name -o tsv 2>&1); code=$?
+          expect "T4 read admin-api-key is refused" 1 "ForbiddenByRbac" "$code" "$out"
+
+          exit $fail

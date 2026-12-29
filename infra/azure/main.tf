@@ -115,3 +115,18 @@ resource "azurerm_role_assignment" "app_reads_db_password" {
   principal_id         = azurerm_user_assigned_identity.app.principal_id
   principal_type       = "ServicePrincipal"
 }
+
+# --- Keyless CI (v0.8.1) ----------------------------------------------------------
+
+# GitHub Actions on the main branch may sign in as the application identity with a
+# short-lived OIDC token: no client secret or key is stored in GitHub. The subject pins
+# the repository and the branch, so a pull request from another branch or a fork gets
+# no token. The CI job therefore runs with exactly the application's two roles, and
+# checks them (.github/workflows/azure-access-check.yml).
+resource "azurerm_federated_identity_credential" "github_main" {
+  name                      = "github-${replace(var.github_branch, "/", "-")}"
+  user_assigned_identity_id = azurerm_user_assigned_identity.app.id
+  audience                  = ["api://AzureADTokenExchange"]
+  issuer                    = "https://token.actions.githubusercontent.com"
+  subject                   = "repo:${var.github_repository}:ref:refs/heads/${var.github_branch}"
+}

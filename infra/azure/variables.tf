@@ -36,3 +36,15 @@ variable "soft_delete_retention_days" {
   type        = number
   default     = 7
 }
+
+variable "github_repository" {
+  description = "owner/name of the repository whose GitHub Actions may sign in as the application identity."
+  type        = string
+  default     = "tutarzeliha-ctrl/ecom-elt-platform"
+}
+
+variable "github_branch" {
+  description = "Only workflows running on this branch get a token for the application identity."
+  type        = string
+  default     = "main"
+}
