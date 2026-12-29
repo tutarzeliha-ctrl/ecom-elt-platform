@@ -9,6 +9,7 @@ The application's identity gets one data role per service, each on the narrowest
 | Key Vault | read the `app-db-password` secret | the `admin-api-key` secret |
 
 `verify_access.ps1` checks this with the identity itself, from a short-lived container.
+Since v0.8.1, GitHub Actions checks it too, on every change to `main`, signed in as the same identity with no stored secret (see Keyless CI below).
 
 ## Results (27–28 Dec 2026)
 
@@ -36,6 +37,16 @@ After `destroy`, the vault was in soft delete, not gone: `az keyvault list-delet
 
 Not checked: T2 reports the CLI's permission message; the HTTP status line itself was not captured in these runs. On the hand-built version of this setup, the same refusal returned `AuthorizationPermissionMismatch`, which Azure Storage sends as HTTP 403.
 
+## Keyless CI (v0.8.1)
+
+`.github/workflows/azure-access-check.yml` signs in as the application's managed identity with GitHub's short-lived OIDC token. A federated credential on the identity trusts one subject only: `repo:tutarzeliha-ctrl/ecom-elt-platform:ref:refs/heads/main`. No client secret or key is stored in GitHub; the four repository variables it reads (client ID, tenant ID, storage account, vault name) are identifiers, not secrets.
+
+The job runs the same four checks as `verify_access.ps1`, directly on the GitHub runner, and fails the build if any result changes. A refusal passes only with the expected reason (`required permissions` for storage, `ForbiddenByRbac` for Key Vault), so a typo in a name, which also fails but with "not found", does not count as a pass.
+
+Why the application identity and not a separate deploy identity: this job does not deploy, it checks access. Running it as the application means CI has exactly the application's two roles and proves them on every run.
+
+Results: [AÇIKLA — filled in after the first run].
+
 ## Decisions
 
 - **Terraform, like `infra/` for GCP.** One tool across both clouds; the rebuild is a plan, not a list of commands.
@@ -47,7 +58,8 @@ Not checked: T2 reports the CLI's permission message; the HTTP status line itsel
 ## Limits
 
 - Personal project on a free subscription: one region, no private networking (storage and vault are reachable over the public internet, access is controlled only by Entra ID roles), no monitoring or alerts beyond the budget.
-- Local state: one person, one machine. A team would need a remote backend with locking.
+- Local state: one person, one machine. A team would need a remote backend with locking. It is also why CI checks access but does not run `terraform plan`: without the state, a plan in CI would propose to create everything again. Next step: state in an Azure storage backend, then `plan` on pull requests.
+- The federated credential trusts `main` only, so the access check runs after a merge, not on the pull request itself.
 - The test container uses the public `azure-cli` image and a free-text command line; it checks access, it is not how an application would run.
 - On my home network, Terraform's registry and the first `az login` failed over IPv6 (connection reset); everything above ran over a phone hotspot.
 
