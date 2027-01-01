@@ -22,3 +22,8 @@ output "workload_identity_provider" {
 output "dbt_artifacts_bucket" {
   value = google_storage_bucket.dbt_artifacts.name
 }
+
+output "direct_pii_policy_tag" {
+  description = "Policy tag set on the direct PII columns of raw.users (scripts/tag_pii.ps1)."
+  value       = google_data_catalog_policy_tag.direct_pii.name
+}

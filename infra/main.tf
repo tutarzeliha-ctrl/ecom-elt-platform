@@ -13,6 +13,9 @@ locals {
     "iamcredentials.googleapis.com", # v0.3: short-lived tokens for GitHub Actions
     "sts.googleapis.com",            # v0.3: exchanges GitHub's OIDC token for a Google token
     "storage.googleapis.com",        # v0.3.1: bucket for production dbt artifacts (slim CI)
+    # v0.9: policy tags, for column-level access control on direct PII
+    "datacatalog.googleapis.com",
+    "bigquerydatapolicy.googleapis.com",
   ]
 }
 
@@ -56,6 +59,27 @@ resource "google_bigquery_dataset" "ci" {
   delete_contents_on_destroy  = true
 
   depends_on = [google_project_service.enabled]
+}
+
+# ---------------------------------------------------------------- Column-level access control (v0.9)
+# Columns tagged meta.pii = direct in dbt (dbt/models/staging/_sources.yml) get this policy tag
+# in raw.users. With access control enforced on the taxonomy, a query that reads a tagged
+# column is refused unless the caller has Fine-Grained Reader on the tag. Nobody is granted
+# that role here, the project owner included: no pipeline step needs these columns.
+# The taxonomy's region must match the BigQuery location (US -> "us").
+resource "google_data_catalog_taxonomy" "pii" {
+  display_name           = "ecom-elt-pii"
+  description            = "PII classes for ecom-elt-platform"
+  region                 = lower(var.bq_location)
+  activated_policy_types = ["FINE_GRAINED_ACCESS_CONTROL"]
+
+  depends_on = [google_project_service.enabled]
+}
+
+resource "google_data_catalog_policy_tag" "direct_pii" {
+  taxonomy     = google_data_catalog_taxonomy.pii.id
+  display_name = "direct_pii"
+  description  = "Identifies a person on its own (name, e-mail, street address, precise location)"
 }
 
 # ---------------------------------------------------------------- Least-privilege identity for dbt
