@@ -5,6 +5,7 @@ select
     gender,
     city,
     state,
+    email,
     country,
     traffic_source,
     created_at
