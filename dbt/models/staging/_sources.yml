@@ -9,4 +9,68 @@ sources:
       - name: orders
       - name: order_items
       - name: users
+        description: >
+          One row per customer. Contains personal data (synthetic, from thelook).
+          PII classes (v0.9): direct = identifies a person on its own; indirect = narrows a person
+          down when combined with other columns; none = identifies no one.
+          stg_users keeps only user_id and indirect columns needed for analysis; no direct column
+          leaves raw.
+        columns:
+          - name: id
+            description: Customer key inside this system; links to every other personal column.
+            config:
+              meta: {pii: indirect}
+          - name: first_name
+            config:
+              meta: {pii: direct}
+          - name: last_name
+            config:
+              meta: {pii: direct}
+          - name: email
+            config:
+              meta: {pii: direct}
+          - name: street_address
+            config:
+              meta: {pii: direct}
+          - name: latitude
+            description: Precise location, close to the home address.
+            config:
+              meta: {pii: direct}
+          - name: longitude
+            description: Precise location, close to the home address.
+            config:
+              meta: {pii: direct}
+          - name: user_geom
+            description: Same location as latitude/longitude, as a GEOGRAPHY point.
+            config:
+              meta: {pii: direct}
+          - name: postal_code
+            description: Covers a few streets; narrows a person down much more than city.
+            config:
+              meta: {pii: indirect}
+          - name: age
+            config:
+              meta: {pii: indirect}
+          - name: gender
+            config:
+              meta: {pii: indirect}
+          - name: city
+            config:
+              meta: {pii: indirect}
+          - name: state
+            config:
+              meta: {pii: indirect}
+          - name: country
+            config:
+              meta: {pii: none}
+          - name: traffic_source
+            config:
+              meta: {pii: none}
+          - name: created_at
+            config:
+              meta: {pii: none}
+          - name: _loaded_at
+            description: Load time, set by scripts/load_raw.ps1.
+            config:
+              meta: {pii: none}
       - name: products
