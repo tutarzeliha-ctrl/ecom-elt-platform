@@ -7,6 +7,11 @@ model-paths: ["models"]
 macro-paths: ["macros"]
 test-paths: ["tests"]
 
+# v0.9: after every run/build, fail if a model built in this run has a column
+# tagged meta.pii = direct in the sources (see macros/check_no_direct_pii.sql).
+on-run-end:
+  - "{{ check_no_direct_pii(results) }}"
+
 models:
   ecom_elt:
     staging:
