@@ -8,6 +8,9 @@ loaded into Delta tables, so both platforms can be reconciled on one snapshot.
 - Uses the table read API (list_rows), not a query: no query job, no bytes billed.
 - Writes to databricks/export/, which is git-ignored. The row counts it prints are the
   snapshot that the Databricks bronze tables must match.
+- v0.9: columns with a policy tag (the direct PII of raw.users) are not exported.
+  dbt-runner may not read them, and no Databricks model uses them. The skipped columns
+  are read from the table's schema, so a newly tagged column is skipped too.
 
 Usage (from the repo root, in the venv):
     pip install -r databricks/requirements.txt
@@ -38,18 +41,29 @@ def client() -> bigquery.Client:
     return bigquery.Client(project=PROJECT, credentials=creds)
 
 
+def readable(schema: list) -> tuple[list, list[str]]:
+    """Columns without a policy tag, and the names of the tagged ones."""
+    keep = [f for f in schema if not (f.policy_tags and f.policy_tags.names)]
+    skipped = [f.name for f in schema if f not in keep]
+    return keep, skipped
+
+
 def main() -> None:
     bq = client()
     OUT.mkdir(exist_ok=True)
     print(f"snapshot at {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC")
     for name in TABLES:
         table = bq.get_table(f"{PROJECT}.raw.{name}")
-        arrow = bq.list_rows(table).to_arrow(create_bqstorage_client=False)
+        fields, skipped = readable(table.schema)
+        arrow = bq.list_rows(table, selected_fields=fields).to_arrow(
+            create_bqstorage_client=False)
         path = OUT / f"{name}.parquet"
         pq.write_table(arrow, path)
         if arrow.num_rows != table.num_rows:
             raise SystemExit(f"{name}: wrote {arrow.num_rows} rows, table has {table.num_rows}")
-        print(f"{name:12s} {arrow.num_rows:>9,d} rows  {path.stat().st_size / 1e6:6.1f} MB  -> {path.name}")
+        note = f"  skipped (policy tag): {', '.join(skipped)}" if skipped else ""
+        print(f"{name:12s} {arrow.num_rows:>9,d} rows  {path.stat().st_size / 1e6:6.1f} MB"
+              f"  -> {path.name}{note}")
 
 
 if __name__ == "__main__":
